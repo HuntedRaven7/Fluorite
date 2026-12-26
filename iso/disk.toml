@@ -1,6 +1,6 @@
-# Partitioning for `just build-qcow2` and `just build-raw`. The root grows to
-# this size or twice the base container, whichever is larger. With a btrfs
-# rootfs only `/` and `/boot` are configurable.
+# Partitioning for `just build-qcow2 <variant>` and `just build-raw <variant>`.
+# The root grows to this size or twice the base container, whichever is larger.
+# With a btrfs rootfs only `/` and `/boot` are configurable.
 
 [[customizations.filesystem]]
 mountpoint = "/"

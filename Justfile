@@ -1,7 +1,10 @@
-export IMAGE_NAME := env("IMAGE_NAME", "finpilot")
+export IMAGE_NAME := env("IMAGE_NAME", "fluorite")
 export DEFAULT_TAG := env("DEFAULT_TAG", "stable")
+export DEFAULT_VARIANT := env("DEFAULT_VARIANT", "server")
+export VARIANTS := "server server-nvidia workstation workstation-nvidia"
+export LOCAL_REGISTRY := env("LOCAL_REGISTRY", "localhost/")
 export PODMAN := env("PODMAN", "podman")
-export REPO_ORG := env("GITHUB_REPOSITORY_OWNER", "projectbluefin")
+export REPO_ORG := env("GITHUB_REPOSITORY_OWNER", "huntedraven7")
 export bib_image := env("BIB_IMAGE", "ghcr.io/osbuild/bootc-image-builder:latest@sha256:734549504a6dc493518a4f7441fcd61b86ac8289be6eba75e791431027d467b7")
 export qemu_image := env("QEMU_IMAGE", "ghcr.io/qemus/qemu:7.50@sha256:e7f6fda52503a546fd649670ba46e4bc23dc6dcef275bc3fac48877fbbc430df")
 export vm_ram := env("VM_RAM", "8192")
@@ -61,7 +64,7 @@ _bats $dir:
     #!/usr/bin/bash
     set -euo pipefail
     if ! command -v bats &>/dev/null; then
-        echo "bats not found — install with: sudo apt-get install bats  OR  npm install -g bats"
+        echo "bats not found — install with: sudo pacman -S bats  OR  npm install -g bats"
         exit 1
     fi
     mapfile -t files < <(find "{{ dir }}" -type f -name '*_test.bats' | sort)
@@ -95,9 +98,9 @@ fix:
 [group('Utility')]
 clean:
     #!/usr/bin/bash
-    set -eoux pipefail
+    set -euo pipefail
     find . -maxdepth 1 -name '*_build*' -prune -exec rm -rf {} +
-    rm -rf output/
+    rm -rf output/ sbom-current/
 
 # Sudo Clean Repo
 [group('Utility')]
@@ -125,62 +128,39 @@ sudoif command *args:
         fi
     }
     sudoif "$@"
-# Build the container image with Podman.
+
+# Build one Arch bootc variant with Podman.
 #
 # Arguments:
-#   $target_image - the image to build (default: $IMAGE_NAME)
-#   $tag          - the image tag (default: $DEFAULT_TAG)
+#   $variant - server | server-nvidia | workstation | workstation-nvidia
+#   $tag     - image stream/tag (default: $DEFAULT_TAG)
 #
-# The version string is <base-tag>.<date> for a tag containing "stable" and
-# <image-tag>-<base-tag>.<date> otherwise. The base tag comes from the base
-# image's FROM line in the Containerfile, a point release is appended when the
-# registry already has that version, and a clean worktree also stamps the short
-# HEAD SHA.
+# Publishes locally as localhost/<variant>:<tag>; CI pushes the short variant
+# name under ghcr.io/huntedraven7/<variant>:<stream>.
 #
-# Example: just build finpilot stable-testing
+# Example: just build workstation-nvidia stable-testing
 
-# Build the image using the specified parameters
+# Build the container image for a variant
 [group('Image')]
-build $target_image=IMAGE_NAME $tag=DEFAULT_TAG:
+build $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG:
     #!/usr/bin/env bash
+    set -euo pipefail
 
-    # The base image is the source of truth for the base tag and the base image
-    # name: it is the FROM line with no stage alias, because every context stage
-    # is `FROM ... AS name`. Renovate is what moves its tag, so a bump needs no
-    # second edit. The tag is taken verbatim, so Fedora's numeric major and
-    # CentOS's `stream10` both work.
-    base_from=$(grep -iE '^FROM[[:space:]]' Containerfile | grep -viE '[[:space:]]as[[:space:]]' | head -n1)
-    base_tag=$(sed -E 's|^FROM[[:space:]]+[^@:[:space:]]*:([^@[:space:]]+)(@.*)?$|\1|' <<<"${base_from}")
-    base_ref=$(sed -E 's|^FROM[[:space:]]+||; s|@.*$||; s|:[^:/]*$||' <<<"${base_from}")
-    base_image_name="${base_ref##*/}"
-    if [[ -z "${base_from}" || "${base_tag}" == "${base_from}" || -z "${base_image_name}" ]]; then
-        echo "ERROR: Could not read the base image from the Containerfile base FROM line"
-        exit 1
-    fi
+    case "${variant}" in
+        server|server-nvidia|workstation|workstation-nvidia) ;;
+        *)
+            echo "ERROR: unknown variant '${variant}' (expected: ${VARIANTS})" >&2
+            exit 1
+            ;;
+    esac
 
-    # Image identity, resolved once: an explicit IMAGE_VENDOR wins, then the
-    # repository owner GitHub Actions supplies, then the Containerfile's
-    # ARG IMAGE_VENDOR, which is what a local build of a copy of the template
-    # uses. projectbluefin is the last resort for a Containerfile without it.
-    containerfile_vendor=$(sed -n 's/^ARG IMAGE_VENDOR="\(.*\)"$/\1/p' Containerfile | head -n1)
-    image_vendor="${IMAGE_VENDOR:-${GITHUB_REPOSITORY_OWNER:-${containerfile_vendor:-projectbluefin}}}"
+    # Repository owner from Actions, overridden by IMAGE_VENDOR for local builds.
+    image_vendor="${IMAGE_VENDOR:-${GITHUB_REPOSITORY_OWNER:-huntedraven7}}"
+    image_name="${variant}"
+    target_image="${LOCAL_REGISTRY}${image_name}"
+    ver="${tag}.$(date +%Y%m%d)"
 
-    # target_image names the local image, and the VM recipes pass it with a
-    # `localhost/` prefix. The identity must not carry that prefix: image-info
-    # composes image-ref from IMAGE_NAME, and the ISO path hands that ref to
-    # Bootc Image Builder as the install target, so the prefix would become a
-    # registry path that cannot exist.
-    image_name="${target_image#localhost/}"
-
-    # Bluefin-style version string: <base-tag>.<date> for stable,
-    # <image-tag>-<base-tag>.<date> for everything else.
-    if [[ "${tag}" =~ stable ]]; then
-        ver="${base_tag}.$(date +%Y%m%d)"
-    else
-        ver="${tag}-${base_tag}.$(date +%Y%m%d)"
-    fi
-
-    # Avoid tag collisions when rebuilding on the same day
+    # Avoid tag collisions when rebuilding on the same day.
     if command -v skopeo &>/dev/null; then
         repotags=$(mktemp -t repotags.XXXXXXXX.json) || { echo "ERROR: mktemp failed to create tag-list temp file"; exit 1; }
         trap 'rm -f "${repotags}"' EXIT
@@ -196,38 +176,33 @@ build $target_image=IMAGE_NAME $tag=DEFAULT_TAG:
         fi
     fi
 
-    BUILD_ARGS=()
-    BUILD_ARGS+=("--build-arg" "VERSION=${ver}")
+    BUILD_ARGS=(
+        --build-arg "VARIANT=${variant}"
+        --build-arg "IMAGE_NAME=${image_name}"
+        --build-arg "IMAGE_VENDOR=${image_vendor}"
+        --build-arg "BASE_IMAGE_NAME=archlinux"
+        --build-arg "VERSION=${ver}"
+        --build-arg "IMAGE_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    )
     if [[ -z "$(git status -s)" ]]; then
-        BUILD_ARGS+=("--build-arg" "SHA_HEAD_SHORT=$(git rev-parse --short HEAD)")
+        BUILD_ARGS+=(--build-arg "SHA_HEAD_SHORT=$(git rev-parse --short HEAD)")
     fi
 
-    # Image identity ARGs - these define how bootc/ublue ecosystem recognizes the image.
-    # Override via env vars: IMAGE_NAME, IMAGE_VENDOR, UBLUE_IMAGE_TAG. The base
-    # image name is not an env var: it is derived from the FROM line above.
-    BUILD_ARGS+=("--build-arg" "IMAGE_NAME=${image_name}")
-    BUILD_ARGS+=("--build-arg" "IMAGE_VENDOR=${image_vendor}")
-    BUILD_ARGS+=("--build-arg" "UBLUE_IMAGE_TAG=${UBLUE_IMAGE_TAG:-${tag}}")
-    BUILD_ARGS+=("--build-arg" "BASE_IMAGE_NAME=${base_image_name}")
-
-    # The Containerfile owns the OCI/ArtifactHub metadata, including URLs
-    # derived from image identity. Pass only explicit metadata overrides.
-    BUILD_ARGS+=("--build-arg" "IMAGE_CREATED=$(date -u +%Y\-%m\-%d\T%H\:%M\:%S\Z)")
+    # Forward explicit metadata overrides to the Containerfile.
     for metadata_arg in IMAGE_DESC IMAGE_LOGO_URL IMAGE_KEYWORDS IMAGE_REF; do
         if [[ -n "${!metadata_arg:-}" ]]; then
-            BUILD_ARGS+=("--build-arg" "${metadata_arg}=${!metadata_arg}")
+            BUILD_ARGS+=(--build-arg "${metadata_arg}=${!metadata_arg}")
         fi
     done
 
-    # Registry layer cache - speeds up rebuilds by reusing unchanged layers from GHCR
-    # CI sets REGISTRY_CACHE_WRITE=1 for candidate builds; local builds stay
-    # read-only so a developer never poisons the shared cache
+    # Registry layer cache: local builds stay read-only, CI sets
+    # REGISTRY_CACHE_WRITE=1 for candidate builds.
     CACHE_ARGS=()
     cache_ref="ghcr.io/${image_vendor}/${image_name}"
-    if skopeo list-tags "docker://${cache_ref}" >/dev/null 2>&1; then
-        CACHE_ARGS+=("--cache-from" "${cache_ref}")
+    if command -v skopeo &>/dev/null && skopeo list-tags "docker://${cache_ref}" >/dev/null 2>&1; then
+        CACHE_ARGS+=(--cache-from "${cache_ref}")
         if [[ "${REGISTRY_CACHE_WRITE:-0}" == "1" ]]; then
-            CACHE_ARGS+=("--cache-to" "${cache_ref}")
+            CACHE_ARGS+=(--cache-to "${cache_ref}")
         fi
     fi
 
@@ -238,69 +213,58 @@ build $target_image=IMAGE_NAME $tag=DEFAULT_TAG:
         --tag "${target_image}:${tag}" \
         .
 
-# Tag images with the generated alias tags
-# Bluefin pattern: separate tagging from pushing
+# Build all four variants for a stream
 [group('Image')]
-tag-images $image_name="" $default_tag="" $tags="":
+build-all $tag=DEFAULT_TAG:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for variant in ${VARIANTS}; do
+        echo "==> Building ${variant}:${tag}"
+        just build "${variant}" "${tag}"
+    done
+
+# Tag images with the generated alias tags
+# Separate tagging from pushing so release workflows can tag many streams at once.
+[group('Image')]
+tag-images $variant="" $default_tag="" $tags="":
     #!/usr/bin/bash
     set -eou pipefail
 
-    if [[ -z "${image_name}" || -z "${default_tag}" || -z "${tags}" ]]; then
-        echo "Usage: just tag-images <image_name> <default_tag> <tags>"
+    if [[ -z "${variant}" || -z "${default_tag}" || -z "${tags}" ]]; then
+        echo "Usage: just tag-images <variant> <default_tag> <tags>"
         exit 1
     fi
 
-    IMAGE=$(${PODMAN} inspect "localhost/${image_name}:${default_tag}" | jq -r '.[].Id')
-    ${PODMAN} untag "localhost/${image_name}:${default_tag}"
+    IMAGE=$(${PODMAN} inspect "localhost/${variant}:${default_tag}" | jq -r '.[].Id')
+    ${PODMAN} untag "localhost/${variant}:${default_tag}"
 
     for tag in ${tags}; do
-        ${PODMAN} tag "${IMAGE}" "${image_name}:${tag}"
+        ${PODMAN} tag "${IMAGE}" "localhost/${variant}:${tag}"
     done
 
     # Re-apply default tag so local operations can still find it
-    ${PODMAN} tag "${IMAGE}" "${image_name}:${default_tag}"
+    ${PODMAN} tag "${IMAGE}" "localhost/${variant}:${default_tag}"
 
-    echo "Tagged ${image_name} with: ${tags}"
+    echo "Tagged ${variant} with: ${tags}"
 
-# Write the image's package list (an SPDX-JSON SBOM) for a locally built image.
-#
-# Arguments:
-#   $target_image - the image to scan (default: $IMAGE_NAME)
-#   $tag          - the image tag (default: $DEFAULT_TAG)
-#   $out          - the output directory (default: sbom-current)
-#
-# Writes <out>/<target_image>.sbom.json. Syft's `podman:` source talks to the
-# Podman API socket, and a rootful CI build has no rootful socket (#683), so the
-# image is mounted and scanned as a directory instead: no daemon, and no second
-# copy of the ~3 GB image. Set SYFT to the syft binary (CI passes the one that
-# download-syft installed). Run it as the user that built the image; CI builds
-# rootful, so CI runs `sudo -E just sbom`. build-image.yml and pr-build.yml both
-# call this recipe, so the PR check scans exactly the way main does (#686).
-#
-# Example: sudo -E just sbom finpilot stable
-
-# Generate the SBOM for a locally built image
+# Write a locally built image's SBOM as SPDX-JSON to <out>/<variant>.sbom.json.
 [group('Image')]
-sbom $target_image=IMAGE_NAME $tag=DEFAULT_TAG $out="sbom-current":
+sbom $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG $out="sbom-current":
     #!/usr/bin/bash
     set -euo pipefail
 
     syft="${SYFT:-syft}"
-    ref="localhost/${target_image}:${tag}"
-    file="${out}/${target_image}.sbom.json"
+    ref="localhost/${variant}:${tag}"
+    file="${out}/${variant}.sbom.json"
     mkdir -p "${out}"
 
     mnt="$(${PODMAN} image mount "${ref}")"
-    # Unmount even when the scan fails, so a failed scan leaves nothing mounted.
     trap '${PODMAN} image unmount "${ref}" >/dev/null' EXIT
 
-    # `--scope` does not apply to `dir:`; --source-name/--source-version name
-    # the SBOM so the release notes can identify the image.
     "${syft}" "dir:${mnt}" \
-        --source-name "${target_image}" \
+        --source-name "${variant}" \
         --source-version "${tag}" \
         --parallelism 1 \
-        --override-default-catalogers rpm-db-cataloger \
         -o "spdx-json=${file}"
 
     echo "SBOM: ${file}, $(wc -c <"${file}") bytes"
@@ -308,19 +272,16 @@ sbom $target_image=IMAGE_NAME $tag=DEFAULT_TAG $out="sbom-current":
 # Make the locally built image visible to rootful podman so Bootc Image Builder
 # can read it, copying it across with `podman image scp`. Falls back to pulling
 # it from the registry when it only exists there, and no-ops when already root.
-
-_rootful_load_image $target_image=IMAGE_NAME $tag=DEFAULT_TAG:
+_rootful_load_image $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG:
     #!/usr/bin/bash
     set -eoux pipefail
+    target_image="${LOCAL_REGISTRY}${variant}"
 
-    # Check if already running as root or under sudo
     if [[ -n "${SUDO_USER:-}" || "${UID}" -eq "0" ]]; then
         echo "Already root or running under sudo, no need to load image from user podman."
         exit 0
     fi
 
-    # Does the image exist locally at all? A non-zero exit means it only lives
-    # in the registry, and the else branch below pulls it.
     set +e
     podman inspect -t image "${target_image}:${tag}" >/dev/null 2>&1
     return_code=$?
@@ -329,52 +290,35 @@ _rootful_load_image $target_image=IMAGE_NAME $tag=DEFAULT_TAG:
     USER_IMG_ID=$(podman images -q --filter reference="${target_image}:${tag}")
 
     if [[ $return_code -eq 0 ]]; then
-        # If the image is found, load it into rootful podman
         ID=$(just sudoif podman images -q --filter reference="${target_image}:${tag}")
         if [[ "$ID" != "$USER_IMG_ID" ]]; then
-            # If the image ID is not found or different from user, copy the image from user podman to root podman
-            # Omit `-t` so GNU mktemp honours `-p "${PWD}"` even when TMPDIR is set.
             COPYTMP=$(mktemp -p "${PWD}" -d _build_podman_scp.XXXXXXXXXX)
             just sudoif TMPDIR=${COPYTMP} podman image scp ${UID}@localhost::"${target_image}:${tag}" root@localhost::"${target_image}:${tag}"
             rm -rf "${COPYTMP}"
         fi
     else
-        # If the image is not found, pull it from the repository
-        just sudoif podman pull "${target_image}:${tag}"
+        just sudoif podman pull "${LOCAL_REGISTRY}${variant}:${tag}"
     fi
 
 # Convert a container image into a bootable disk with Bootc Image Builder.
 # type is qcow2, raw or iso; config is the BIB config file to use
 # (iso/disk.toml for qcow2 and raw, iso/iso.toml for iso).
-_build-bib $target_image $tag $type $config: (_rootful_load_image target_image tag)
+_build-bib $variant $tag $type $config: (_rootful_load_image variant tag)
     #!/usr/bin/env bash
     set -euo pipefail
 
-    args="--type ${type} "
-    args+="--use-librepo=True "
-    args+="--rootfs=btrfs"
-
-    # Bootc Image Builder records the post-install `bootc switch` origin from
-    # the image reference it is given, so an ISO has to be built against the
-    # published reference instead of the local build tag. The image names its
-    # repository in image-info.json, which keeps one source of truth for forks
-    # and means iso/iso.toml carries no image reference at all. The caller's tag
-    # names the channel: the baked image-tag is the compose-time tag, and
-    # `:stable` is a digest copy of the `:stable-testing` build, so trusting it
-    # would put every machine installed from a stable ISO on the test channel.
-    build_image="${target_image}:${tag}"
+    image_vendor="${IMAGE_VENDOR:-${GITHUB_REPOSITORY_OWNER:-huntedraven7}}"
+    local_image="${LOCAL_REGISTRY}${variant}:${tag}"
+    build_image="${local_image}"
     if [[ "${type}" == "iso" ]]; then
-        image_info=$(just sudoif podman run --rm --entrypoint /usr/bin/cat \
-            "${target_image}:${tag}" /usr/share/ublue-os/image-info.json)
-        image_ref=$(jq -r '."image-ref"' <<<"${image_info}" | sed 's|.*docker://||')
-        build_image="${image_ref}:${tag}"
-        just sudoif podman tag "${target_image}:${tag}" "${build_image}"
+        # An ISO records the post-install `bootc switch` origin, so it must be
+        # built against the published reference rather than a local tag.
+        build_image="ghcr.io/${image_vendor}/${variant}:${tag}"
+        just sudoif podman pull "${build_image}"
+        just sudoif podman tag "${build_image}" "${local_image}"
     fi
 
-    # Omit `-t` so GNU mktemp honours `-p "${PWD}"` even when TMPDIR is set.
     BUILDTMP=$(mktemp -p "${PWD}" -d _build-bib.XXXXXXXXXX)
-    # This script exits on the first error, so a failed build would otherwise
-    # leave the image BIB already wrote inside BUILDTMP behind in the repo root.
     trap 'sudo rm -rf "${BUILDTMP}"' EXIT
 
     sudo podman run \
@@ -386,56 +330,47 @@ _build-bib $target_image $tag $type $config: (_rootful_load_image target_image t
       -v "${BUILDTMP}:/output" \
       -v /var/lib/containers/storage:/var/lib/containers/storage \
       "${bib_image}" \
-      ${args} \
+      --type "${type}" \
+      --rootfs=btrfs \
       "${build_image}"
 
     mkdir -p output
-    # `mv` cannot replace an existing directory (`-f` only suppresses the
-    # overwrite prompt for files), so a second build of the same type would
-    # fail here and the EXIT trap would throw the finished disk away. Clear
-    # the destination directories for the artifacts we are about to move in.
     for artifact in "${BUILDTMP}"/*; do
         sudo rm -rf "output/$(basename "${artifact}")"
     done
     sudo mv -f "${BUILDTMP}"/* output/
     sudo rmdir "${BUILDTMP}"
-    # `id` rather than `$USER`: these recipes run under `set -u` from cron,
-    # containers and systemd, where the kernel never exported USER, and aborting
-    # here would throw away a completed build.
     sudo chown -R "$(id -u):$(id -g)" output/
 
 # Rebuild the container image first, then convert it (see _build-bib).
-_rebuild-bib $target_image $tag $type $config: (build target_image tag) && (_build-bib target_image tag type config)
+_rebuild-bib $variant $tag $type $config: (build variant tag) && (_build-bib variant tag type config)
 
 # Build a QCOW2 virtual machine image
 [group('Build Virtual Machine Image')]
-build-qcow2 $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_build-bib target_image tag "qcow2" "iso/disk.toml")
+build-qcow2 $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_build-bib variant tag "qcow2" "iso/disk.toml")
 
 # Build a RAW virtual machine image
 [group('Build Virtual Machine Image')]
-build-raw $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_build-bib target_image tag "raw" "iso/disk.toml")
+build-raw $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_build-bib variant tag "raw" "iso/disk.toml")
 
 # Build an ISO virtual machine image
 [group('Build Virtual Machine Image')]
-build-iso $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_build-bib target_image tag "iso" "iso/iso.toml")
+build-iso $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_build-bib variant tag "iso" "iso/iso.toml")
 
 # Rebuild a QCOW2 virtual machine image
 [group('Build Virtual Machine Image')]
-rebuild-qcow2 $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_rebuild-bib target_image tag "qcow2" "iso/disk.toml")
+rebuild-qcow2 $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_rebuild-bib variant tag "qcow2" "iso/disk.toml")
 
 # Rebuild a RAW virtual machine image
 [group('Build Virtual Machine Image')]
-rebuild-raw $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_rebuild-bib target_image tag "raw" "iso/disk.toml")
+rebuild-raw $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_rebuild-bib variant tag "raw" "iso/disk.toml")
 
 # Rebuild an ISO virtual machine image
 [group('Build Virtual Machine Image')]
-rebuild-iso $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_rebuild-bib target_image tag "iso" "iso/iso.toml")
+rebuild-iso $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_rebuild-bib variant tag "iso" "iso/iso.toml")
 
 # The artifact Bootc Image Builder writes for a given --type, as a path from
-# the repository root. The directory is osbuild's export name, which is not
-# always the type name: see osbuild/image-builder internal/bibimg/imagetypes.go,
-# where raw exports as "image" while qcow2 exports as "qcow2" and the ISO types
-# export as "bootiso". Every VM recipe resolves its input through here.
+# the repository root.
 [private]
 vm-artifact $type:
     #!/usr/bin/env bash
@@ -450,27 +385,16 @@ vm-artifact $type:
             ;;
     esac
 
-# Run a built artifact in a virtual machine.
-#
-# Native QEMU first, the shape projectbluefin/dakota's boot-vm uses: no
-# container pull, a real window on a desktop host, and 2222 forwarded to the
-# guest's sshd. Hosts without qemu-system-x86_64 fall back to
-# ghcr.io/qemus/qemu, which serves the same VM over a browser console and
-# provisions its own disk.
-#
-# The ISO needs a disk to install onto, so it gets a scratch qcow2 target at
-# output/iso/target.qcow2, created on first use. Disk images are booted as they
-# are, so the guest writes to the built artifact; `just build-<type>` restores
-# it and `just clean` removes the scratch target.
-_run-vm $target_image $tag $type:
+# Run a built artifact in a virtual machine (native QEMU, or a browser console
+# via qemus/qemu when qemu-system-x86_64 is not installed).
+_run-vm $variant $tag $type:
     #!/usr/bin/env bash
     set -euo pipefail
 
     artifact=$(just vm-artifact "${type}")
 
-    # Build the artifact if it is not there yet.
     if [[ ! -f "${artifact}" ]]; then
-        just "build-${type}" "${target_image}" "${tag}"
+        just "build-${type}" "${variant}" "${tag}"
     fi
 
     if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
@@ -478,8 +402,6 @@ _run-vm $target_image $tag $type:
         exit 0
     fi
 
-    # OVMF lives at a different path on every distro, and the vars file has to
-    # be a writable copy: UEFI saves boot state into it.
     ovmf_code=""
     for f in \
         /usr/share/edk2/ovmf/OVMF_CODE.fd \
@@ -490,7 +412,7 @@ _run-vm $target_image $tag $type:
         [[ -f "${f}" ]] && { ovmf_code="${f}"; break; }
     done
     if [[ -z "${ovmf_code}" ]]; then
-        echo "ERROR: OVMF firmware not found — install edk2-ovmf (Fedora) or ovmf (Debian/Ubuntu)" >&2
+        echo "ERROR: OVMF firmware not found — install edk2-ovmf or ovmf" >&2
         exit 1
     fi
 
@@ -507,9 +429,6 @@ _run-vm $target_image $tag $type:
     [[ -n "${ovmf_vars_src}" ]] && cp "${ovmf_vars_src}" "${ovmf_vars}"
     trap 'rm -f "${ovmf_vars}"' EXIT
 
-    # 2222 is the conventional host port for the guest's sshd, but it is only
-    # free until the first VM takes it. Avoid `grep -q` under pipefail: exiting
-    # on the first match can SIGPIPE `ss` and stop the loop on a busy port.
     ssh_port=2222
     while ss -tunalp 2>/dev/null | grep ":${ssh_port} " >/dev/null; do
         ssh_port=$(( ssh_port + 1 ))
@@ -545,8 +464,6 @@ _run-vm $target_image $tag $type:
         args+=(-boot order=c)
     fi
 
-    # No display (an ssh session, say): fall back to the serial console. Serial
-    # output only appears if the guest's kernel cmdline asks for it.
     if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
         args+=(-display gtk)
     else
@@ -559,9 +476,6 @@ _run-vm $target_image $tag $type:
     qemu-system-x86_64 "${args[@]}"
 
 # Containerised fallback for _run-vm, for hosts with no qemu-system-x86_64.
-# qemus/qemu boots the image and serves a web console; it provisions its own
-# disk, so the ISO needs no scratch target here. Disk images are booted with
-# -snapshot so the container never writes to the built artifact.
 [private]
 _run-vm-container $type $artifact:
     #!/usr/bin/env bash
@@ -587,8 +501,6 @@ _run-vm-container $type $artifact:
             ;;
     esac
 
-    # Avoid `grep -q` under pipefail: exiting on the first match can SIGPIPE
-    # `ss` and stop the loop on a busy port.
     port=8006
     while ss -tunalp 2>/dev/null | grep ":${port} " >/dev/null; do
         port=$(( port + 1 ))
@@ -614,15 +526,15 @@ _run-vm-container $type $artifact:
 
 # Run a virtual machine from a QCOW2 image
 [group('Run Virtual Machine')]
-run-vm-qcow2 $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_run-vm target_image tag "qcow2")
+run-vm-qcow2 $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_run-vm variant tag "qcow2")
 
 # Run a virtual machine from a RAW image
 [group('Run Virtual Machine')]
-run-vm-raw $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_run-vm target_image tag "raw")
+run-vm-raw $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_run-vm variant tag "raw")
 
 # Run a virtual machine from an ISO
 [group('Run Virtual Machine')]
-run-vm-iso $target_image=("localhost/" + IMAGE_NAME) $tag=DEFAULT_TAG: && (_run-vm target_image tag "iso")
+run-vm-iso $variant=DEFAULT_VARIANT $tag=DEFAULT_TAG: && (_run-vm variant tag "iso")
 
 # Run a virtual machine using systemd-vmspawn. Disk images only; for an ISO use run-vm-iso.
 [group('Run Virtual Machine')]
@@ -630,8 +542,6 @@ spawn-vm rebuild="0" type="qcow2" ram="6G":
     #!/usr/bin/env bash
     set -euo pipefail
 
-    # vmspawn shells out to qemu and needs KVM. Left unchecked it fails with a
-    # generic error after doing work, so name what is missing up front.
     for dep in systemd-vmspawn qemu-system-x86_64; do
         if ! command -v "${dep}" >/dev/null 2>&1; then
             echo "ERROR: ${dep} not found — use 'just run-vm-{{ type }}' instead" >&2
@@ -676,18 +586,15 @@ shell-sources:
     set -euo pipefail
     git ls-files '*.sh'
 
-# Runs shell check on the shell scripts git tracks
+# Runs shellcheck on tracked shell scripts and hadolint on the Containerfile.
 [group('Just')]
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    # Check if shellcheck is installed
     if ! command -v shellcheck &> /dev/null; then
         echo "shellcheck could not be found. Please install it."
         exit 1
     fi
-    # git is the single source of truth for lint scope; CI resolves the same
-    # list into validate-pr's shellcheck-glob input.
     mapfile -t sources < <(just shell-sources)
     if [[ ${#sources[@]} -eq 0 ]]; then
         echo "No shell scripts found: git tracks no *.sh files" >&2
@@ -696,18 +603,22 @@ lint:
     printf 'Shellchecking %s scripts:\n' "${#sources[@]}"
     printf '  %s\n' "${sources[@]}"
     shellcheck "${sources[@]}"
+    if command -v hadolint &> /dev/null; then
+        echo "Linting Containerfile with hadolint"
+        hadolint Containerfile
+    else
+        echo "hadolint not found — skipping Containerfile lint"
+    fi
 
 # Runs shfmt on the shell scripts git tracks
 [group('Just')]
 format:
     #!/usr/bin/env bash
     set -euo pipefail
-    # Check if shfmt is installed
     if ! command -v shfmt &> /dev/null; then
         echo "shfmt could not be found. Please install it."
         exit 1
     fi
-    # Format exactly the files lint checks.
     mapfile -t sources < <(just shell-sources)
     if [[ ${#sources[@]} -eq 0 ]]; then
         echo "No shell scripts found: git tracks no *.sh files" >&2

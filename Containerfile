@@ -1,143 +1,296 @@
+# syntax=docker/dockerfile:1.7
 ###############################################################################
-# PROJECT NAME CONFIGURATION
-###############################################################################
-# Name: finpilot
+# Fluorite — Arch Linux bootc image family (x86_64)
+# Name: fluorite
 #
-# The authoritative name at publish time is the repository name: build-image.yml
-# derives IMAGE_NAME from ${{ github.event.repository.name }} and pushes the
-# GHCR package under it. This value is the fallback for local `just build` and
-# the image identity metadata.
+# One Containerfile, four variants selected with `ARG VARIANT`:
+#   server              pinned linux-lts + ZFS options, text console
+#   server-nvidia       server + precompiled NVIDIA kernel modules + CDI
+#   workstation         pinned RC kernel, Ly + Umbriel + Quickshell, mise
+#   workstation-nvidia  workstation + precompiled NVIDIA kernel modules
 #
-# Two other files carry the name as a literal: the Justfile's IMAGE_NAME default
-# and artifacthub-repo.yml's repositoryID. tests/contract/identity_test.bats
-# fails when the three disagree. See "Quick start" in README.md.
+# Published as ghcr.io/huntedraven7/<variant>:<stream>. There are no upstream
+# OCI layers (no projectbluefin/common, no ublue-os/brew): bootc, bootupd, uupd,
+# homebrew, and brew-proxy come from the signed Gems Arch repository.
+#
+# The name above and ARG IMAGE_NAME below are the local fallback identity used
+# by OCI metadata; Justfile's IMAGE_NAME default and artifacthub-repo.yml's
+# repositoryID must match it.
 ###############################################################################
 
 ###############################################################################
-# MULTI-STAGE BUILD ARCHITECTURE
+# CONTEXT STAGE
 ###############################################################################
-# This Containerfile follows the Bluefin architecture pattern as implemented in
-# @projectbluefin/distroless. The architecture layers OCI containers together:
-#
-# 1. Context Stage (ctx) - Combines resources from:
-#    - Local build scripts and custom files
-#    - @projectbluefin/common - The shared desktop configuration and plumbing
-#    - @ublue-os/brew - Homebrew integration
-#
-# 2. Base Image Options (edit the FROM line below):
-#    - `quay.io/fedora-ostree-desktops/silverblue` (Fedora, GNOME desktop)
-#    - `quay.io/fedora-ostree-desktops/base-main` (Fedora, no desktop)
-#    - `quay.io/centos-bootc/centos-bootc:stream10` (CentOS-based)
-#    - `quay.io/hummingbird-community/bootc-os` (Hummingbird-based, minimal)
-#
-# See: https://docs.projectbluefin.io/contributing/ for architecture diagram
+# Local build phases (build/), custom declarations (custom/), and the optional
+# system_files/ and packaging/ trees. Optional trees are copied when present so
+# a checkout without them still builds.
+FROM archlinux:latest AS ctx
+COPY . /ctx-src
+RUN <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p /build /custom
+cp -a /ctx-src/build/. /build/
+cp -a /ctx-src/custom/. /custom/
+if [[ -d /ctx-src/system_files ]]; then
+    cp -a /ctx-src/system_files/. /system_files/
+fi
+if [[ -d /ctx-src/packaging ]]; then
+    cp -a /ctx-src/packaging/. /packaging/
+fi
+rm -rf /ctx-src
+EOF
+
 ###############################################################################
+# BUILDER: RC KERNEL (workstation* only)
+###############################################################################
+# Compiles our own packaging/linux-rc/PKGBUILD in an isolated stage and extracts
+# only the package payload into /out. No compiler toolchain reaches the final
+# image; server* builds produce an empty /out.
+FROM archlinux:latest AS kernel-rc
+ARG VARIANT=server
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p /out
+case "${VARIANT}" in
+    workstation*) ;;
+    *) echo "==> kernel-rc: skipped for ${VARIANT}"; exit 0 ;;
+esac
 
-# OCI context images - imported below and pinned directly in their FROM lines.
-# The base image is pinned in the FROM line below and updated by Renovate.
-FROM ghcr.io/projectbluefin/common:latest@sha256:f27d431f29f66575bbccdeb4846c0c349bc68256dc6d0dac80e6ad5b2809becd AS common
-FROM ghcr.io/ublue-os/brew:latest@sha256:f125ff47eccf26582d808605a6ec432e9c26fd1a98f1f45658fcd29e683abd4b AS brew
+pacman -Sy --noconfirm
+pacman -S --needed --noconfirm base-devel
+useradd -m -s /bin/bash builder
+install -d -o builder -g builder /home/builder/build
+if [[ ! -f /ctx/packaging/linux-rc/PKGBUILD ]]; then
+    echo "ERROR: /ctx/packaging/linux-rc/PKGBUILD is required for workstation variants" >&2
+    exit 1
+fi
+cp -a /ctx/packaging/linux-rc/. /home/builder/build/
+runuser -u builder -- env HOME=/home/builder bash -c \
+    'cd /home/builder/build && makepkg -s --noconfirm --nocheck'
 
-# Context stage - combine local and imported OCI container resources
-FROM scratch AS ctx
+shopt -s nullglob
+packages=(/home/builder/build/*.pkg.tar.zst)
+if (( ${#packages[@]} == 0 )); then
+    echo "ERROR: makepkg produced no linux-rc package" >&2
+    exit 1
+fi
+for pkg in "${packages[@]}"; do
+    bsdtar -xf "${pkg}" -C /out \
+        --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.PKGINFO' --exclude='*.INSTALL'
+done
+[[ -d /out/usr/lib/modules ]] || { echo "ERROR: no kernel modules in linux-rc package" >&2; exit 1; }
+EOF
 
-COPY build /build
-COPY custom /custom
+###############################################################################
+# BUILDER: ZFS LTS MODULE (server* only)
+###############################################################################
+# Builds the pinned zfs-linux-lts module against the pinned linux-lts-headers
+# and extracts only the resulting .ko files. workstation* produces an empty /out.
+FROM archlinux:latest AS kernel-lts
+ARG VARIANT=server
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p /out
+case "${VARIANT}" in
+    server*) ;;
+    *) echo "==> kernel-lts: skipped for ${VARIANT}"; exit 0 ;;
+esac
 
-# Copy from OCI containers to distinct subdirectories to avoid conflicts
-COPY --from=common /system_files /oci/common
-COPY --from=brew /system_files /oci/brew
+pin_value() {
+    local key=$1 file line
+    for file in /ctx/build/pins.env /ctx/build/pins-*.env; do
+        [[ -f "${file}" ]] || continue
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            line="${line%%#*}"
+            if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
+                [[ "${BASH_REMATCH[2]}" == "${key}" ]] && printf '%s\n' "${BASH_REMATCH[3]}"
+            fi
+        done < "${file}"
+    done
+}
 
-# Base Image - GNOME included (Fedora official OSTree desktop)
-# Renovate will keep the digest pin up to date.
-FROM quay.io/fedora-ostree-desktops/silverblue:44@sha256:fd6a8203477487fabc83af67e134301f2be7db2777e2a90a5ac3a135825d1f81
+lts_ver="$(pin_value linux-lts)"
+zfs_ver="$(pin_value zfs-linux-lts)"
+[[ -n "${lts_ver}" && -n "${zfs_ver}" ]] || { echo "ERROR: linux-lts and zfs-linux-lts must be pinned" >&2; exit 1; }
 
-# Image identity - these define how bootc, fastfetch, and the ublue ecosystem
-# recognize your image. Change these to match your project name.
-ARG IMAGE_NAME="finpilot"
-ARG IMAGE_VENDOR="projectbluefin"
-ARG UBLUE_IMAGE_TAG="stable"
-# Supplied by `just build` from the base image's FROM line.
-ARG BASE_IMAGE_NAME=""
+pacman -Sy --noconfirm
+pacman -S --needed --noconfirm base-devel "linux-lts=${lts_ver}" "linux-lts-headers=${lts_ver}"
+useradd -m -s /bin/bash builder
+install -d -o builder -g builder /home/builder/build
+curl --fail --location --retry 3 --silent --show-error \
+    'https://aur.archlinux.org/cgit/aur.git/snapshot/zfs-linux-lts.tar.gz' \
+    -o /home/builder/zfs-linux-lts.tar.gz
+runuser -u builder -- tar -xzf /home/builder/zfs-linux-lts.tar.gz -C /home/builder/build --strip-components=1
+runuser -u builder -- env HOME=/home/builder bash -c \
+    "cd /home/builder/build && grep -q '^pkgver=${zfs_ver%-*}' PKGBUILD && grep -q '^pkgrel=${zfs_ver##*-}' PKGBUILD && makepkg -s --noconfirm --nocheck"
+
+shopt -s nullglob
+packages=(/home/builder/build/*.pkg.tar.zst)
+if (( ${#packages[@]} == 0 )); then
+    echo "ERROR: makepkg produced no zfs-linux-lts package" >&2
+    exit 1
+fi
+for pkg in "${packages[@]}"; do
+    bsdtar -xf "${pkg}" -C /out --include='*.ko*'
+done
+find /out -name '*.ko*' -print -quit | grep -q . || { echo "ERROR: no ZFS kernel modules built" >&2; exit 1; }
+EOF
+
+###############################################################################
+# BUILDER: NVIDIA DKMS MODULES (*-nvidia only)
+###############################################################################
+# Compiles nvidia-open-dkms against the exact pinned kernel headers (RC headers
+# come from kernel-rc; LTS headers come from Arch). Only .ko files reach /out.
+FROM archlinux:latest AS nvidia-build
+ARG VARIANT=server
+COPY --from=kernel-rc /out/ /
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p /out
+case "${VARIANT}" in
+    *-nvidia) ;;
+    *) echo "==> nvidia-build: skipped for ${VARIANT}"; exit 0 ;;
+esac
+
+pin_value() {
+    local key=$1 file line
+    for file in /ctx/build/pins.env /ctx/build/pins-*.env; do
+        [[ -f "${file}" ]] || continue
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            line="${line%%#*}"
+            if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
+                [[ "${BASH_REMATCH[2]}" == "${key}" ]] && printf '%s\n' "${BASH_REMATCH[3]}"
+            fi
+        done < "${file}"
+    done
+}
+
+case "${VARIANT}" in
+    server-*)
+        kver="$(pin_value linux-lts)"
+        pacman -Sy --noconfirm
+        pacman -S --needed --noconfirm "linux-lts-headers=$(pin_value linux-lts-headers)"
+        ;;
+    *)
+        kver="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n1)"
+        ;;
+esac
+[[ -n "${kver}" && -d "/usr/lib/modules/${kver}/build" ]] || { echo "ERROR: kernel headers for ${kver} not found" >&2; exit 1; }
+
+pacman -S --needed --noconfirm base-devel dkms "nvidia-open-dkms=$(pin_value nvidia-open-dkms)"
+src_dir="$(find /usr/src -mindepth 1 -maxdepth 1 -type d -name 'nvidia*' | sort | head -n1)"
+[[ -n "${src_dir}" ]] || { echo "ERROR: nvidia-open-dkms source not found in /usr/src" >&2; exit 1; }
+name="$(basename "${src_dir}")"
+mod_ver="${name#*-}"
+mod_name="${name%-*}"
+[[ -n "${mod_ver}" && -n "${mod_name}" ]] || { echo "ERROR: cannot parse DKMS source directory ${name}" >&2; exit 1; }
+
+dkms add -m "${mod_name}" -v "${mod_ver}" || true
+dkms install -m "${mod_name}" -v "${mod_ver}" -k "${kver}"
+out_dir="/out/usr/lib/modules/${kver}/updates/dkms"
+mkdir -p "${out_dir}"
+shopt -s nullglob
+modules=("/usr/lib/modules/${kver}/updates/dkms/"*.ko*)
+if (( ${#modules[@]} == 0 )); then
+    echo "ERROR: DKMS produced no NVIDIA modules for ${kver}" >&2
+    exit 1
+fi
+cp -a "${modules[@]}" "${out_dir}/"
+EOF
+
+###############################################################################
+# FINAL SYSTEM IMAGE
+###############################################################################
+FROM archlinux:latest AS system
+ARG VARIANT=server
+ARG IMAGE_NAME="fluorite"
+ARG IMAGE_VENDOR="huntedraven7"
+ARG BASE_IMAGE_NAME="archlinux"
 ARG VERSION=""
+ARG IMAGE_REF="main"
 
-### MODIFICATIONS
-## Make modifications desired in your image and install packages by modifying the build scripts.
-## The following RUN directives mount the ctx stage which includes:
-##   - Local build scripts from /build
-##   - Local custom files from /custom
-##   - Files from @projectbluefin/common at /oci/common (includes branding/artwork content)
-##   - Files from @ublue-os/brew at /oci/brew
-## Scripts run in the order of the RUN blocks below: image identity, runtime
-## overlays, default packages and services, then cleanup. An activated example
-## gets its own block between the package phase and the cleanup phase.
+# Compiled artifacts only: no builder users, compilers, or DKMS sources.
+COPY --from=kernel-rc /out/ /
+COPY --from=kernel-lts /out/ /
+COPY --from=nvidia-build /out/ /
+
+### PHASES
+## Exactly one RUN per phase, in order. /ctx is the context stage bind mount;
+## /usr/lib/sysimage/pacman/cache/pkg is a cache mount so downloads do not bloat
+## image layers while the pacman DB persists in /usr/lib/sysimage/pacman.
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build/00-setup.sh
+
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build/10-packages.sh
+
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build/20-kernel.sh
+
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build/30-runtime.sh
+
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /bin/bash -c 'case "${VARIANT}" in *-nvidia) exec /ctx/build/40-nvidia.sh ;; *) echo "==> Phase 40 skipped for ${VARIANT}" ;; esac'
+
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /bin/bash -c 'case "${VARIANT}" in workstation*) exec /ctx/build/50-workstation.sh ;; *) echo "==> Phase 50 skipped for ${VARIANT}" ;; esac'
+
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/usr/lib/sysimage/pacman/cache/pkg \
+    --mount=type=tmpfs,dst=/boot \
+    --mount=type=tmpfs,dst=/tmp \
+    /bin/bash -c 'case "${VARIANT}" in server*) exec /ctx/build/60-server.sh ;; *) echo "==> Phase 60 skipped for ${VARIANT}" ;; esac'
 
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=tmpfs,dst=/boot \
     --mount=type=tmpfs,dst=/tmp \
-    /ctx/build/00-image-info.sh
+    /ctx/build/70-initramfs.sh
 
-# Set dnf options before build scripts (persists across subsequent RUN layers)
-RUN cp /etc/dnf/dnf.conf /etc/dnf/dnf.conf.tmp \
-    && mv /etc/dnf/dnf.conf.tmp /etc/dnf/dnf.conf \
-    && dnf5 config-manager setopt keepcache=1 install_weak_deps=0
-
-### RUNTIME OVERLAYS
-## Overlays Common's shared runtime layer and the Brew integration files, then
-## copies the template's custom declarations (Brewfiles, ujust recipes, Flatpak
-## preinstalls, /etc/skel seeds) and enables the units that consume them.
-## This phase installs no packages; see the package phase below.
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
-    --mount=type=cache,dst=/var/cache/libdnf5 \
-    --mount=type=cache,dst=/var/cache/rpm-ostree \
     --mount=type=tmpfs,dst=/boot \
     --mount=type=tmpfs,dst=/tmp \
-    /ctx/build/10-overlay.sh
+    /ctx/build/80-finalize.sh
 
-### DEFAULT PACKAGES AND SERVICES
-## Installs the image's default RPM and COPR packages and enables the services
-## they provide. Packages live here, not in the overlay phase, so overlay edits
-## cannot invalidate the package layer.
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
-    --mount=type=cache,dst=/var/cache/libdnf5 \
-    --mount=type=cache,dst=/var/cache/rpm-ostree \
     --mount=type=tmpfs,dst=/boot \
     --mount=type=tmpfs,dst=/tmp \
-    /ctx/build/20-packages-and-services.sh
-
-### CLEANUP
-## Finalises package and Flatpak sources, then prunes build artifacts before
-## linting. /run is deliberately not mounted as tmpfs here: the script must
-## remove image-layer files such as /run/dnf so bootc lint's nonempty-run-tmp
-## check passes. It tolerates busy Buildah bind mounts while clearing contents.
-RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
-    --mount=type=tmpfs,dst=/tmp \
-    --mount=type=tmpfs,dst=/boot \
     /ctx/build/90-cleanup.sh
 
-### /opt
-## Makes /opt writeable by default. Needs to be here to make the main image
-## build strict (no /opt there). This is for downstream images/stuff like k0s.
-## If you need /opt as an immutable real directory for build-time packages
-## (e.g. google-chrome, docker-desktop), replace the next line with:
-##   RUN rm /opt && mkdir /opt
-RUN rm -rf /opt && ln -s /var/opt /opt
-
 ### IMAGE METADATA
-## The Containerfile owns the metadata schema baked into every image. Local
-## builds and CI supply the dynamic values through `just build`; keeping these
-## ARGs late prevents a new version or timestamp from invalidating package and
-## overlay layers above.
-ARG IMAGE_DESC="My Customized Universal Blue Image"
-ARG IMAGE_CREATED=""
-ARG IMAGE_LOGO_URL="https://avatars.githubusercontent.com/u/120078124?s=200&v=4"
-ARG IMAGE_KEYWORDS="bootc,ublue,universal-blue"
-ARG IMAGE_REF="main"
-## The commit the image was built from. It is declared here, with the other
-## volatile metadata, so a new commit only invalidates the label layer.
-## Declaring it before 00-image-info.sh would invalidate the package and overlay
-## layers on every commit, which is why os-release does not carry it.
+## Volatile values are declared last so a new commit or timestamp only
+## invalidates the label layer, never the package or phase layers above.
 ARG SHA_HEAD_SHORT=""
+ARG IMAGE_CREATED=""
+ARG IMAGE_DESC="Fluorite — Arch Linux bootc image"
+ARG IMAGE_LOGO_URL="https://raw.githubusercontent.com/HuntedRaven7/Fluorite/main/assets/logo.png"
+ARG IMAGE_KEYWORDS="bootc,archlinux,composefs,fluorite"
+ARG UBLUE_IMAGE_TAG="stable"
 
 LABEL org.opencontainers.image.title="${IMAGE_NAME}" \
       org.opencontainers.image.version="${VERSION}" \
@@ -154,10 +307,21 @@ LABEL org.opencontainers.image.title="${IMAGE_NAME}" \
       io.artifacthub.package.deprecated="false" \
       containers.bootc="1"
 
-### INIT
-## Required for bootc images
-CMD ["/sbin/init"]
+CMD ["/usr/lib/systemd/systemd"]
 
 ### LINTING
-## Verify final image and contents are correct. --fatal-warnings catches issues.
 RUN bootc container lint --fatal-warnings
+
+###############################################################################
+# OPTIONAL RECHUNKING (ENABLE_RECHUNKING)
+###############################################################################
+# When chunkah rechunking is enabled, append this stage and target it:
+#
+#   FROM quay.io/centos-bootc/bootc-image-builder:latest AS chunkah
+#   COPY --from=system / /rootfs
+#   RUN chunkah rechunk --rootfs /rootfs --output /rechunked
+#   FROM scratch AS rechunked
+#   COPY --from=chunkah /rechunked /
+#
+# Standard ostree-backed composefs ships first; sealed composefs-native UKI and
+# Secure Boot are a later phase.
