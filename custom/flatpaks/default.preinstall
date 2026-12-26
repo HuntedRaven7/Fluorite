@@ -1,4 +1,4 @@
-# Flatpak applications installed on first boot.
+# Flatpak applications optionally installed on first boot on workstation images.
 #
 # Format: an INI file read by `flatpak preinstall`, one section per app:
 #
@@ -11,22 +11,24 @@
 #
 # App IDs are listed at https://flathub.org/ and verified by
 # `just validate-flatpaks` before a change can land.
+#
+# Fluorite uses Umbriel + Quickshell on the workstation, so GNOME-specific apps
+# (such as ExtensionManager) are intentionally omitted.
 
-# Email, calendar and newsgroup client. Fedora ships no mail client by default.
+# Email, calendar and newsgroup client.
 [Flatpak Preinstall org.mozilla.Thunderbird]
 Branch=stable
 
-# Audit and restrict the permissions of installed Flatpaks. There is no RPM
+# Web browser.
+[Flatpak Preinstall org.mozilla.firefox]
+Branch=stable
+
+# Audit and restrict the permissions of installed Flatpaks. There is no pacman
 # equivalent, so this only makes sense as a Flatpak.
 [Flatpak Preinstall com.github.tchx84.Flatseal]
 Branch=stable
 
-# Browse and install GNOME Shell extensions. The packaged gnome-extensions-app
-# can only configure extensions that are already installed.
-[Flatpak Preinstall com.mattjakeman.ExtensionManager]
-Branch=stable
-
 # Add another by appending a section, for example:
 #
-# [Flatpak Preinstall io.github.flattool.Warehouse]
+# [Flatpak Preinstall org.gimp.GIMP]
 # Branch=stable
