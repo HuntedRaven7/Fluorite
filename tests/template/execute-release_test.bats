@@ -40,8 +40,9 @@ setup() {
 @test "execute-release: accepts the rendered promotion PR title" {
 	# Insurance: this becomes the subject if the branch ever carries more than
 	# one commit, or if the repository setting changes to PR_TITLE.
-	[[ "ci(promote): finpilot main → stable 2026-09-17" =~ ${PATTERN} ]]
-	[[ "ci(promote): finpilot main → stable 2026-09-17 (#22)" =~ ${PATTERN} ]]
+	[[ "ci(promote): main -> stable" =~ ${PATTERN} ]]
+	[[ "ci(promote): Fluorite main → stable 2026-12-26" =~ ${PATTERN} ]]
+	[[ "ci(promote): Fluorite main → stable 2026-12-26 (#22)" =~ ${PATTERN} ]]
 }
 
 @test "execute-release: rejects the subjects a promotion never produces" {
@@ -71,4 +72,22 @@ setup() {
 
 	# The org-wide form is the regression this guards.
 	! grep -rqF 'github.repository_owner }}/[^/]+/\.github' "${REPO_ROOT}/.github/workflows/"
+}
+
+@test "execute-release: verifies signatures and exact digests for all four variants" {
+	grep -Fq 'variants=(server server-nvidia workstation workstation-nvidia)' "${WORKFLOW}"
+	grep -Fq 'cosign verify' "${WORKFLOW}"
+	grep -Fq 'release-digests' "${WORKFLOW}"
+	grep -Fq 'skopeo inspect --format' "${WORKFLOW}"
+	grep -Fq 'No main build has cosign-verified digests matching all four :stable-testing images' "${WORKFLOW}"
+}
+
+@test "execute-release: promotes exact digests to :stable without rebuilding" {
+	grep -Fq 'skopeo copy' "${WORKFLOW}"
+	grep -Fq '"docker://${registry}/${variant}@${digest}"' "${WORKFLOW}"
+	grep -Fq '"docker://${registry}/${variant}:stable"' "${WORKFLOW}"
+	grep -Fq 'Promoted ${variant}:stable -> ${digest}' "${WORKFLOW}"
+	! grep -Fq 'just build' "${WORKFLOW}"
+	grep -Fq 'uses: ./.github/workflows/release-from-build.yml' "${WORKFLOW}"
+}
 }

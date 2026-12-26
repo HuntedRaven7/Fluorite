@@ -1,3 +1,10 @@
+---
+# Fast static PR gate for the Arch bootc family.
+#
+# The per-variant container build, bootc lint, pin-drift check and QEMU E2E
+# hook live in build-variant.yml (called by pr-build.yml and build-image.yml).
+# This workflow runs everything that can be checked before a container build,
+# plus the promotion PR's tree guard.
 name: PR Validation
 
 on:
@@ -7,31 +14,32 @@ on:
       - stable
   merge_group:
 
+permissions: {}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-permissions: {}
+env:
+  # renovate: datasource=github-releases depName=casey/just
+  JUST_VERSION: "1.60.0"
+  # renovate: datasource=github-releases depName=hadolint/hadolint
+  HADOLINT_VERSION: "v2.17.0"
 
 jobs:
   validate:
-    # ubuntu-latest resolves to 26.04 now; bootc-build/validate-pr pins
-    # shellcheck per Ubuntu release (projectbluefin/actions#745), so both the
-    # 24.04 and 26.04 runners are supported and the old stopgap is gone.
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: Static gates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     permissions:
-      # The promotion check below reads refs and commits through the API.
       contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      # The promotion branch is built by the factory reusable, which stages
-      # deletions with `git diff --diff-filter=D`. Git reports a moved file as a
-      # rename, so paths main moved survive on their old paths and the branch's
-      # tree stops matching main's. execute-release.yml's tree guard refuses such
-      # a release after the merge; fail it here instead, while it is still a PR.
       - name: Verify the promotion matches main
         if: github.head_ref == 'auto/promote-main-to-stable'
         shell: bash
@@ -39,33 +47,158 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
           head_tree=$(gh api \
             "repos/${{ github.repository }}/git/commits/${{ github.event.pull_request.head.sha }}" \
             --jq '.tree.sha')
           main_sha=$(gh api "repos/${{ github.repository }}/git/ref/heads/main" --jq '.object.sha')
           main_tree=$(gh api "repos/${{ github.repository }}/git/commits/${main_sha}" --jq '.tree.sha')
-
-          if [ "${head_tree}" != "${main_tree}" ]; then
+          if [[ "${head_tree}" != "${main_tree}" ]]; then
             echo "::error::The promotion PR's tree does not match main's. Re-run promote-main-to-stable.yml to refresh the promotion branch."
             exit 1
           fi
           echo "The promotion tree matches main."
 
-      # The repository's shell scripts are the *.sh files git tracks — the same
-      # definition `just lint` uses. validate-pr word-splits this input into
-      # shellcheck arguments.
-      - name: Resolve shellcheck scope
-        id: shell-scope
+      - name: Install tools
         shell: bash
         run: |
-          glob="$(git ls-files '*.sh' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-          echo "glob=${glob}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved shellcheck scope: ${glob}"
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bats shellcheck flatpak podman skopeo
+          base="https://github.com/casey/just/releases/download/${JUST_VERSION}"
+          asset="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "${asset}" "${base}/${asset}"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o SHA256SUMS "${base}/SHA256SUMS"
+          grep -F "${asset}" SHA256SUMS | sha256sum -c -
+          tar xzf "${asset}" -C /tmp just
+          sudo install -m 0755 /tmp/just /usr/local/bin/just
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            -o /tmp/hadolint "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
+          just --version
+          hadolint --version
 
-      - name: Validate
-        uses: projectbluefin/actions/bootc-build/validate-pr@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # main
         with:
-          shellcheck-glob: ${{ steps.shell-scope.outputs.glob }}
-          dockerfile: "Containerfile"
-          hadolint-config: ".github/hadolint.yaml"
+          stable: true
+
+      - name: Shellcheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(git ls-files '*.sh')
+          if (( ${#scripts[@]} == 0 )); then
+            echo "::error::No shell scripts tracked"
+            exit 1
+          fi
+          printf 'Shellchecking %s scripts\n' "${#scripts[@]}"
+          shellcheck "${scripts[@]}"
+          just lint
+
+      - name: Hadolint
+        shell: bash
+        run: hadolint --config .github/hadolint.yaml Containerfile
+
+      - name: Just syntax
+        shell: bash
+        run: just check
+
+      - name: Unit and contract tests
+        shell: bash
+        run: |
+          just test-unit
+          just test-contract
+
+      - name: Validate Brewfiles and Flatpaks
+        shell: bash
+        run: |
+          just validate-brewfiles
+          just validate-flatpaks
+
+      - name: Validate pin files and RC kernel PKGBUILD
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          pins=(build/pins.env build/pins-*.env)
+          if (( ${#pins[@]} == 0 )); then
+            echo "::error::No build/pins.env found"
+            exit 1
+          fi
+          pin_count=0
+          for f in "${pins[@]}"; do
+            echo "Checking ${f}"
+            bash -n "${f}"
+            # Two accepted line shapes: exact `pkg=ver-rel` pins (lowercase
+            # package name, numeric version) and uppercase shell variables in
+            # sourced helper files such as build/pins-nvidia.env.
+            while IFS= read -r line; do
+              if [[ "${line}" =~ ^[a-z0-9][a-z0-9_.+-]*=[0-9][^[:space:]]*$ ]]; then
+                pin_count=$((pin_count + 1))
+              elif [[ "${line}" =~ ^[A-Z_][A-Z0-9_]*= ]]; then
+                :
+              else
+                echo "::error::${f}: invalid pin or assignment: ${line}"
+                exit 1
+              fi
+            done < <(grep -vE '^[[:space:]]*(#|$)' "${f}" |
+              sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/[[:space:]]*#.*$//')
+          done
+          if (( pin_count == 0 )); then
+            echo "::error::No pkg=ver-rel pins found in build/pins*.env"
+            exit 1
+          fi
+          pkgbuild="packaging/linux-rc/PKGBUILD"
+          if [[ ! -f "${pkgbuild}" ]]; then
+            echo "::error::${pkgbuild} is required for the workstation RC kernel"
+            exit 1
+          fi
+          bash -n "${pkgbuild}"
+          grep -qE '^pkgname=\(.*linux-rc.*linux-rc-headers' "${pkgbuild}" || \
+            grep -qE '^pkgname=linux-rc' "${pkgbuild}"
+          # The RC source must be pinned: either a kernel.org RC tarball or a
+          # signed, pinned kernel.org git tag (never a floating "latest" ref).
+          if ! grep -qE 'https://cdn\.kernel\.org/pub/linux/kernel/v[0-9]+\.x/linux-[0-9]+\.[0-9]+-rc[0-9]+\.tar\.(xz|zst)' "${pkgbuild}"; then
+            grep -qE 'git\+https://git\.kernel\.org/pub/scm/linux/kernel/git/torvalds/linux\.git\?signed#tag=v[0-9]+\.[0-9]+-rc[0-9]+' "${pkgbuild}"
+            grep -qE '^validpgpkeys=\(' "${pkgbuild}"
+          fi
+          grep -qE '^_arch_config_commit=[0-9a-f]{40}$' "${pkgbuild}"
+          grep -qE '^_arch_config_sha256=[0-9a-f]{64}$' "${pkgbuild}"
+          # linux-rc / linux-rc-headers versions must agree with the pins.
+          rc_ver="$(sed -nE 's/^pkgver=([0-9][^[:space:]]*)$/\1/p' "${pkgbuild}" | head -n1)"
+          rc_rel="$(sed -nE 's/^pkgrel=([0-9][^[:space:]]*)$/\1/p' "${pkgbuild}" | head -n1)"
+          want="${rc_ver}-${rc_rel}"
+          [[ -n "${rc_ver}" && -n "${rc_rel}" ]]
+          for pkg in linux-rc linux-rc-headers; do
+            pin="$(grep -hE "^${pkg}=" "${pins[@]}" | head -n1 | cut -d= -f2)"
+            if [[ "${pin}" != "${want}" ]]; then
+              echo "::error::${pkg} pin '${pin}' != PKGBUILD '${want}'"
+              exit 1
+            fi
+          done
+
+      - name: Check forbidden layers and build tools in sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sources=(Containerfile Justfile build/*.sh build/*.env)
+          forbidden='ghcr\.io/projectbluefin/(common|base)|ghcr\.io/ublue-os/brew|projectbluefin/common|ublue-os/brew|Lumaeris/homebrew-arch|dnf5|rpm-ostree'
+          # Comments may name the layers we deliberately avoid; active lines
+          # are what ship.
+          if awk '{ line=$0; sub(/#.*$/, "", line); if (line ~ /'"${forbidden}"'/) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${sources[@]}"; then
+            :
+          else
+            echo "::error::Forbidden Fedora/Bluefin layer or package manager found"
+            exit 1
+          fi
+          grep -q '^\[gems\]' build/00-setup.sh
+          grep -q 'quinn.tarxz.zip/gems/arch' build/00-setup.sh
+          # Builder stages may use base-devel/makepkg/dkms/gcc; the final stage
+          # (from the last `FROM ... AS system` onwards) must not install them.
+          final_stage="$(awk '/^FROM[[:space:]]+.*AS[[:space:]]+system/{found=1} found' Containerfile)"
+          if grep -nE '^(RUN|.*pacman -S).*(base-devel|makepkg|yay|dkms|gcc)' <<<"${final_stage}"; then
+            echo "::error::Build-only tool referenced in the final image stage"
+            exit 1
+          fi
+          echo "Forbidden-layer and build-tool source checks passed."

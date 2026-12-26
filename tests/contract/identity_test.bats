@@ -1,18 +1,15 @@
 #!/usr/bin/env bats
-# Contract: the project name is restated in files that cannot read each other, so
-# nothing but this test keeps them in agreement. build-image.yml publishes under
-# the repository name; the sites below are the local fallbacks a fork edits by
-# hand, and a fork that renames only some of them ships an image that
-# misidentifies itself.
+# Contract: the Fluorite identity is restated in files that cannot read each
+# other, so nothing but this test keeps them in agreement. The Containerfile
+# ARG is the authoritative local value; the Justfile default, Artifact Hub
+# record and os-release branding must match it. Image tags are the four short
+# variant names under ghcr.io/huntedraven7/<variant>:<stream>.
 #
-# Only sites that restate the name literally are checked. build-image.yml and
-# clean.yml derive it from github.event.repository.name at runtime and cannot
-# drift. README.md restates it in prose and is not checked here.
+# Run with: bats tests/contract/identity_test.bats
 
 REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
 CONTAINERFILE="${REPO_ROOT}/Containerfile"
 
-# The Containerfile ARG is the authoritative local value; every site must match.
 image_name() {
     sed -n 's/^ARG IMAGE_NAME="\(.*\)"$/\1/p' "${CONTAINERFILE}"
 }
@@ -27,10 +24,10 @@ assert_same_name() {
     fi
 }
 
-@test "identity: the Containerfile declares exactly one image name" {
+@test "identity: the Containerfile declares Fluorite as the single image name" {
     run image_name
     [ "$status" -eq 0 ]
-    [ -n "${output}" ]
+    [ "${output}" = "fluorite" ]
     [ "$(printf '%s\n' "${output}" | wc -l)" -eq 1 ]
 }
 
@@ -44,18 +41,29 @@ assert_same_name() {
     assert_same_name "Justfile export IMAGE_NAME" "${actual}"
 }
 
+@test "identity: the Justfile declares the four short variant names" {
+    grep -Fq 'export VARIANTS := "server server-nvidia workstation workstation-nvidia"' "${REPO_ROOT}/Justfile"
+}
+
 @test "identity: artifacthub-repo.yml repositoryID matches ARG IMAGE_NAME" {
     [ -f "${REPO_ROOT}/artifacthub-repo.yml" ] || skip "this fork does not publish to Artifact Hub"
     actual="$(sed -n 's/^repositoryID: \([^ ]*\).*$/\1/p' "${REPO_ROOT}/artifacthub-repo.yml")"
     assert_same_name "artifacthub-repo.yml repositoryID" "${actual}"
 }
 
-@test "identity: clean.yml derives its package name instead of hardcoding it" {
-    run grep -F 'github.event.repository.name' "${REPO_ROOT}/.github/workflows/clean.yml"
-    [ "$status" -eq 0 ]
+@test "identity: os-release branding uses Fluorite and Arch" {
+    grep -q '^ID=fluorite$' "${REPO_ROOT}/build/80-finalize.sh"
+    grep -q '^ID_LIKE=arch$' "${REPO_ROOT}/build/80-finalize.sh"
+    grep -Fq 'NAME="Fluorite"' "${REPO_ROOT}/build/80-finalize.sh"
 }
 
-@test "identity: clean.yml does not restate the canonical image name" {
-    run grep -F "$(image_name)" "${REPO_ROOT}/.github/workflows/clean.yml"
+@test "identity: clean.yml derives its package names from the four variants" {
+    for variant in server server-nvidia workstation workstation-nvidia; do
+        grep -Fq "${variant}" "${REPO_ROOT}/.github/workflows/clean.yml"
+    done
+}
+
+@test "identity: no Bluefin or finpilot identity remains in active workflow lines" {
+    run bash -c "grep -rnE 'finpilot|projectbluefin|ublue-os/(brew|packages)' '${REPO_ROOT}/.github/workflows' | grep -vE ':[0-9]+:[[:space:]]*#'"
     [ "$status" -ne 0 ]
 }

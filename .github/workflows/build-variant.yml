@@ -1,0 +1,466 @@
+---
+# Reusable per-variant build, verification, signing and publish pipeline.
+#
+# Called by build-image.yml (push to main, publishes :stable-testing) and
+# pr-build.yml (pull requests, read-only). One job builds, lints, validates
+# pins and variant invariants, optionally runs the QEMU E2E hook, and — only
+# when explicitly enabled — signs and pushes the exact digest to GHCR.
+#
+# The stable branch never calls this workflow. Promotion copies signed
+# digests from :stable-testing to :stable in execute-release.yml.
+name: Build and verify one Arch variant
+
+on:
+  workflow_call:
+    inputs:
+      variant:
+        description: "One of server, server-nvidia, workstation, workstation-nvidia"
+        required: true
+        type: string
+      stream:
+        description: "Mutable channel tag to publish (stable-testing on main, ci on PRs)"
+        required: false
+        default: "stable-testing"
+        type: string
+      push_image:
+        description: "Push the built image and digest files to GHCR"
+        required: false
+        default: false
+        type: boolean
+      sign_image:
+        description: "Sign the pushed digest with cosign keyless OIDC"
+        required: false
+        default: false
+        type: boolean
+      run_e2e:
+        description: "Run tests/qemu/run-e2e.sh when the executable hook is present"
+        required: false
+        default: false
+        type: boolean
+      enable_rechunking:
+        description: "Optional chunkah OCI rechunking pass"
+        required: false
+        default: false
+        type: boolean
+      rechunk_max_layers:
+        description: "Maximum chunkah layers"
+        required: false
+        default: "128"
+        type: string
+    secrets:
+      github_token:
+        description: "GITHUB_TOKEN with packages: write and id-token: write when publishing"
+        required: true
+    outputs:
+      digest:
+        description: "Exact sha256 digest pushed to GHCR (empty for read-only runs)"
+        value: ${{ jobs.build.outputs.digest }}
+      version:
+        description: "org.opencontainers.image.version label of the built image"
+        value: ${{ jobs.build.outputs.version }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: ${{ inputs.variant }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+      version: ${{ steps.meta.outputs.version }}
+    env:
+      VARIANT: ${{ inputs.variant }}
+      STREAM: ${{ inputs.stream }}
+      ENABLE_RECHUNKING: ${{ inputs.enable_rechunking }}
+      RECHUNK_MAX_LAYERS: ${{ inputs.rechunk_max_layers }}
+      # renovate: datasource=github-releases depName=casey/just
+      JUST_VERSION: "1.60.0"
+      # renovate: datasource=github-releases depName=sigstore/cosign-installer
+      COSIGN_VERSION: "v4.1.4"
+      # renovate: datasource=github-releases depName=anchore/syft
+      SYFT_VERSION: "v1.44.0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${VARIANT}" in
+            server|server-nvidia|workstation|workstation-nvidia) ;;
+            *) echo "::error::Unknown variant '${VARIANT}'"; exit 1 ;;
+          esac
+          echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "${GITHUB_ENV}"
+          echo "IMAGE_REF=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${VARIANT}:${STREAM}" >> "${GITHUB_ENV}"
+          if [[ "${{ inputs.run_e2e }}" == "true" ]]; then
+            if [[ -w /dev/kvm ]]; then
+              echo "QEMU_ACCEL=kvm" | tee -a "${GITHUB_ENV}"
+            else
+              echo "QEMU_ACCEL=tcg" | tee -a "${GITHUB_ENV}"
+              echo "::warning::/dev/kvm is not writable; QEMU E2E will fall back to TCG."
+            fi
+          fi
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null || ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends podman skopeo
+          fi
+          if [[ "${{ inputs.run_e2e }}" == "true" ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          fi
+          base="https://github.com/casey/just/releases/download/${JUST_VERSION}"
+          asset="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "${asset}" "${base}/${asset}"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o SHA256SUMS "${base}/SHA256SUMS"
+          grep -F "${asset}" SHA256SUMS | sha256sum -c -
+          tar xzf "${asset}" -C /tmp just
+          sudo install -m 0755 /tmp/just /usr/local/bin/just
+          just --version
+          syft_asset="syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
+          base="https://github.com/anchore/syft/releases/download/${SYFT_VERSION}"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "${syft_asset}" "${base}/${syft_asset}"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o syft_checksums.txt "${base}/syft_${SYFT_VERSION#v}_checksums.txt"
+          grep -F "${syft_asset}" syft_checksums.txt | sha256sum -c -
+          tar xzf "${syft_asset}" -C /tmp syft
+          sudo install -m 0755 /tmp/syft /usr/local/bin/syft
+          syft version
+          if [[ "${{ inputs.sign_image }}" == "true" ]]; then
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+              -o /tmp/cosign-installer.sh \
+              "https://raw.githubusercontent.com/sigstore/cosign-installer/${COSIGN_VERSION}/install-cosign.sh"
+            COSIGN_INSTALL_ALL=1 COSIGN_VERSION="${COSIGN_VERSION}" bash /tmp/cosign-installer.sh
+            echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+            "${HOME}/.local/bin/cosign" version
+          fi
+
+      # Static gates on the sources that go into every variant. Same checks run
+      # in pr-validation.yml for fast feedback without a container build.
+      - name: Check forbidden layers and package sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(Containerfile Justfile build/*.sh build/*.env)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No Arch build sources found"
+            exit 1
+          fi
+          forbidden='ghcr\.io/projectbluefin/(common|base)|ghcr\.io/ublue-os/brew|projectbluefin/common|ublue-os/brew|Lumaeris/homebrew-arch|dnf5|rpm-ostree'
+          # Explanatory comments may name the layers we deliberately avoid;
+          # only active lines are enforced.
+          if awk '{ line=$0; sub(/#.*$/, "", line); if (line ~ /'"${forbidden}"'/) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${files[@]}"; then
+            :
+          else
+            echo "::error::Forbidden upstream layer or Fedora package manager found in build sources"
+            exit 1
+          fi
+          # Gems owns bootc, bootupd, uupd, homebrew and brew-proxy. Their pins
+          # must never come from another repository or layer.
+          grep -q '^\[gems\]' build/00-setup.sh || {
+            echo "::error::build/00-setup.sh must configure the [gems] Arch repository"; exit 1;
+          }
+          grep -q 'quinn.tarxz.zip/gems/arch' build/00-setup.sh || {
+            echo "::error::[gems] must point at https://quinn.tarxz.zip/gems/arch"; exit 1;
+          }
+          while IFS= read -r line; do
+            if [[ ! "${line}" =~ ^[a-z-]+=[0-9][^[:space:]]*$ ]]; then
+              echo "::error::Malformed Gems pin: ${line}"
+              exit 1
+            fi
+          done < <(grep -hE '^(bootc|bootupd|uupd|geode|lima|voxtype|homebrew|brew-proxy)=' build/pins*.env)
+          echo "Source gates passed: no common/brew layers, [gems] configured."
+
+      - name: Build ${{ inputs.variant }}
+        id: build
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ inputs.variant }}
+          IMAGE_VENDOR: ${{ github.repository_owner }}
+          GITHUB_TOKEN: ${{ secrets.github_token }}
+        run: |
+          set -euo pipefail
+          sudo -E "$(command -v just)" build "${VARIANT}" "${STREAM}"
+
+      - name: Resolve built image and metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_id="$(sudo podman images --format '{{.ID}}' \
+            --filter "reference=localhost/${VARIANT}" | head -n1)"
+          if [[ -z "${image_id}" ]]; then
+            echo "::error::just build '${VARIANT}' produced no localhost/${VARIANT} image"
+            exit 1
+          fi
+          local_ref="localhost/${VARIANT}:${STREAM}"
+          sudo podman tag "${image_id}" "${local_ref}"
+          echo "LOCAL_REF=${local_ref}" >> "${GITHUB_ENV}"
+          version="$(sudo podman inspect "${local_ref}" \
+            --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
+          if [[ -z "${version}" || "${version}" == "<no value>" ]]; then
+            version="${STREAM}-$(date -u +%Y%m%d)"
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "Built ${VARIANT}: ${local_ref} (${image_id}), version ${version}"
+
+      - name: bootc container lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo podman run --rm --privileged "${LOCAL_REF}" \
+            /usr/bin/bash -c 'exec bootc container lint --fatal-warnings'
+
+      - name: Optional chunkah rechunk
+        if: inputs.enable_rechunking == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHUNKAH_CONFIG_STR="$(sudo podman inspect "${LOCAL_REF}")"
+          sudo podman run --rm \
+            --mount="type=image,src=${LOCAL_REF},dest=/chunkah,ro" \
+            -e CHUNKAH_CONFIG_STR \
+            quay.io/coreos/chunkah:latest build \
+              --max-layers "${RECHUNK_MAX_LAYERS}" \
+              --label ostree.commit- --label ostree.final-diffid- \
+              -t "localhost/${VARIANT}-chunked:ci" | sudo podman load
+          sudo podman tag "localhost/${VARIANT}-chunked:ci" "${LOCAL_REF}"
+
+      # Authoritative pin-drift and variant-invariant gate. Loads build/pins.env
+      # plus every build/pins-*.env and compares the real `pacman -Q` output
+      # from the built rootfs. Pins for packages a variant does not install
+      # (e.g. linux on workstation, zfs on workstation) are tracking pins.
+      - name: Verify pins, variant layout and build-tool absence
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo podman run --rm --network=none "${LOCAL_REF}" pacman -Q > pacman-q.txt
+          awk '{print $1"="$2}' pacman-q.txt | sort > installed.pins
+
+          : > expected.pins
+          for f in build/pins.env build/pins-*.env; do
+            [[ -f "${f}" ]] || continue
+            echo "Loading pins: ${f}"
+            grep -vE '^[[:space:]]*(#|$)' "${f}" |
+              sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/[[:space:]]*#.*$//' |
+              grep -E '^[a-z0-9][a-z0-9_.+-]*=[0-9][^[:space:]]*$' >> expected.pins
+          done
+          sort -u expected.pins -o expected.pins
+          if [[ ! -s expected.pins ]]; then
+            echo "::error::No package pins found in build/pins.env or build/pins-*.env"
+            exit 1
+          fi
+          drift=0
+          checked=0
+          while IFS='=' read -r pkg ver; do
+            installed="$(awk -v p="${pkg}" '$1 == p { print $2; exit }' pacman-q.txt)"
+            [[ -n "${installed}" ]] || continue
+            checked=$((checked + 1))
+            if [[ "${installed}" != "${ver}" ]]; then
+              echo "::error::Pin drift for ${pkg}: expected ${ver}, installed '${installed}'"
+              drift=1
+            fi
+          done < expected.pins
+          if (( drift != 0 )); then
+            echo "::error::${VARIANT} failed pin validation against build/pins*.env"
+            exit 1
+          fi
+          # Every Gems package must be installed and pinned.
+          for pkg in bootc bootupd uupd homebrew brew-proxy; do
+            if ! grep -qE "^${pkg}[[:space:]]" pacman-q.txt; then
+              echo "::error::Missing required [gems] package ${pkg} in ${VARIANT}"
+              exit 1
+            fi
+            if ! grep -qE "^${pkg}=" expected.pins; then
+              echo "::error::Missing pin for [gems] package ${pkg}"
+              exit 1
+            fi
+          done
+          echo "::notice::${VARIANT}: ${checked} installed packages match build/pins*.env."
+
+          # The Justfile owns check-pins too; run it when present so CI and local
+          # `just check-pins` enforce the same contract.
+          if just --list --unsorted 2>/dev/null | grep -Eq '^check-pins([[:space:]]|$)'; then
+            sudo -E "$(command -v just)" check-pins "${LOCAL_REF}"
+          fi
+
+          # No build-only tooling in the final image.
+          for tool in base-devel makepkg yay dkms gcc; do
+            if grep -qE "^${tool}[[:space:]]" pacman-q.txt; then
+              echo "::error::Build tool '${tool}' leaked into the final ${VARIANT} image"
+              exit 1
+            fi
+          done
+          for bin in makepkg yay dkms gcc; do
+            if sudo podman run --rm --network=none "${LOCAL_REF}" test -e "/usr/bin/${bin}"; then
+              echo "::error::Build binary /usr/bin/${bin} leaked into the final ${VARIANT} image"
+              exit 1
+            fi
+          done
+
+          # Arch rootfs and package-source invariants (all four variants).
+          sudo podman run --rm --network=none "${LOCAL_REF}" /usr/bin/bash -ec '
+            grep -q "^\[gems\]" /etc/pacman.conf
+            grep -q "Server[[:space:]]*=[[:space:]]*https://quinn.tarxz.zip/gems/arch" /etc/pacman.conf
+            grep -q "DBPath[[:space:]]*=[[:space:]]*/usr/lib/sysimage/pacman" /etc/pacman.conf
+            [[ -L /ostree ]] && [[ "$(readlink /ostree)" == "sysroot/ostree" ]]
+            [[ -f /usr/lib/ostree/prepare-root.conf ]]
+            grep -q "enabled[[:space:]]*=[[:space:]]*true" /usr/lib/ostree/prepare-root.conf
+            grep -qi "fluorite" /usr/lib/os-release
+            ! grep -qiE "finpilot|silverblue|fedora linux" /usr/lib/os-release
+            [[ -z "$(ls -A /boot)" ]]
+          '
+
+          # Kernel flavor, desktop/server stack and NVIDIA gating per variant.
+          kernel="linux-lts"
+          case "${VARIANT}" in
+            workstation*) kernel="linux-rc" ;;
+          esac
+          if ! grep -qE "^${kernel}[[:space:]]" pacman-q.txt; then
+            echo "::error::${VARIANT} must ship ${kernel}"
+            exit 1
+          fi
+          other_kernels="$(grep -cE '^linux(-lts|-rc)?[[:space:]]' pacman-q.txt || true)"
+          if (( other_kernels != 1 )); then
+            echo "::error::${VARIANT} must contain exactly one kernel package, found ${other_kernels}"
+            exit 1
+          fi
+          kver="$(awk -v p="${kernel}" '$1 == p { print $2; exit }' pacman-q.txt)"
+          sudo podman run --rm --network=none "${LOCAL_REF}" /usr/bin/bash -ec '
+            [[ -f "/usr/lib/modules/'"${kver}"'/vmlinuz" ]]
+            [[ -f "/usr/lib/modules/'"${kver}"'/initramfs.img" ]]
+          '
+          has_pkg() { grep -qE "^${1}[[:space:]]" pacman-q.txt; }
+          case "${VARIANT}" in
+            server*)
+              has_pkg zfs-utils || { echo "::error::server variants must ship zfs-utils"; exit 1; }
+              if has_pkg mise; then echo "::error::mise is workstation-only"; exit 1; fi
+              ;;
+            workstation*)
+              has_pkg mise || { echo "::error::workstation variants must ship mise"; exit 1; }
+              if has_pkg zfs-utils; then echo "::error::ZFS is server-only"; exit 1; fi
+              ;;
+          esac
+          case "${VARIANT}" in
+            *-nvidia)
+              has_pkg nvidia-utils || { echo "::error::NVIDIA variants must ship nvidia-utils"; exit 1; }
+              has_pkg nvidia-container-toolkit || { echo "::error::NVIDIA variants must ship nvidia-container-toolkit"; exit 1; }
+              ;;
+            *)
+              if grep -qE '^nvidia-' pacman-q.txt; then
+                echo "::error::non-NVIDIA variant ${VARIANT} must not ship NVIDIA packages"
+                exit 1
+              fi
+              ;;
+          esac
+          echo "::notice::${VARIANT}: pins, Arch rootfs, kernel ${kver} and variant gates passed."
+
+      - name: QEMU E2E hook
+        if: inputs.run_e2e == true
+        shell: bash
+        env:
+          QEMU_ACCEL: ${{ env.QEMU_ACCEL }}
+        run: |
+          set -euo pipefail
+          # Another agent provides tests/qemu/run-e2e.sh. Call it only when the
+          # executable hook is present so CI can land ahead of the E2E harness.
+          if [[ -x tests/qemu/run-e2e.sh ]]; then
+            tests/qemu/run-e2e.sh --variant "${VARIANT}" --image "${LOCAL_REF}"
+          else
+            echo "::notice::tests/qemu/run-e2e.sh is not executable; QEMU E2E hook skipped for ${VARIANT}."
+          fi
+
+      # Justfile owns the Arch SBOM cataloging command (pacman DB), so CI and
+      # local builds share one definition. The digest written below binds this
+      # inventory to the exact image pushed.
+      - name: Generate package SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -E "$(command -v just)" sbom "${VARIANT}" "${STREAM}" sbom-current
+          [[ -s "sbom-current/${VARIANT}.sbom.json" ]]
+
+      - name: Push image and write digest files
+        id: publish
+        if: inputs.push_image == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.github_token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GH_TOKEN}" | sudo podman login ghcr.io \
+            -u "${GITHUB_ACTOR}" --password-stdin
+          printf '%s' "${GH_TOKEN}" | skopeo login ghcr.io \
+            -u "${GITHUB_ACTOR}" --password-stdin
+          sudo podman tag "${LOCAL_REF}" "${IMAGE_REF}"
+          sudo podman push "${IMAGE_REF}"
+          digest="$(skopeo inspect --format '{{.Digest}}' "docker://${IMAGE_REF}")"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error::Invalid pushed digest '${digest}'"; exit 1;
+          }
+          mkdir -p dist
+          printf '%s\n' "${digest}" > "dist/${VARIANT}.digest"
+          printf '%s\n' "${digest#sha256:}" > "dist/${VARIANT}.sha256"
+          printf '%s\n' "${IMAGE_REF}@${digest}" > "dist/${VARIANT}.ref"
+          printf '%s\n' "${digest}" > "sbom-current/image-digest"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed ${IMAGE_REF}@${digest}"
+
+      - name: Sign pushed digest with cosign (keyless OIDC)
+        if: inputs.sign_image == true
+        shell: bash
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          set -euo pipefail
+          digest="$(<"dist/${VARIANT}.digest")"
+          cosign sign --yes "${IMAGE_REF%:*}"@"${digest}"
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/" \
+            "${IMAGE_REF%:*}"@"${digest}"
+
+      - name: Upload digest files
+        if: inputs.push_image == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ inputs.variant }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload SBOM
+        if: inputs.push_image == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ inputs.variant }}
+          path: sbom-current/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Build summary
+        shell: bash
+        run: |
+          {
+            echo "## Fluorite: ${{ inputs.variant }}"
+            echo ""
+            echo "**Version:** ${{ steps.meta.outputs.version }}"
+            echo "**Pins verified:** $(wc -l < expected.pins)"
+            echo "**Packages:** $(wc -l < pacman-q.txt)"
+            echo "**Digest:** ${{ steps.publish.outputs.digest || 'not published (read-only run)' }}"
+          } >> "${GITHUB_STEP_SUMMARY}"

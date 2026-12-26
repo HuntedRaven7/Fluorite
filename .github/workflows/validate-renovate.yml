@@ -11,12 +11,24 @@ on:
       - ".github/workflows/renovate.yml"
       - ".github/workflows/validate-renovate.yml"
 
-permissions:
-  {}
+permissions: {}
 
 jobs:
   validate:
     name: Validate Renovate config
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions:
       contents: read
-    uses: projectbluefin/actions/.github/workflows/reusable-validate-renovate.yml@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+    env:
+      # renovate: datasource=npm depName=renovate
+      RENOVATE_VERSION: "45.54.6"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run renovate-config-validator
+        shell: bash
+        run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator .github/renovate.json

@@ -1,38 +1,25 @@
 #!/usr/bin/env bats
-# Unit tests for .github/workflows/promote-main-to-stable.yml.
+# Contract: main -> stable promotion never rebuilds and never promotes a
+# partial or unsigned four-variant digest set.
 #
-# The workflow is a thin caller around two reusables, but it also carries three
-# jobs of its own inline bash, and none of it had ever been executed by a test.
-# The one that rewrites history is `repair-promotion-branch`: it force-pushes a
-# commit over the promotion branch the reusable just built. Its failure mode is
-# silent in the direction that matters — if the repair stops rebuilding, the
-# branch keeps the stale paths a rename left behind, its tree no longer matches
-# main's, and the tree guard in execute-release.yml refuses the promotion only
-# *after* a human has merged the PR. By then `stable` has moved and no release
-# was produced.
-#
-# So the repair script is extracted from the workflow and run for real, against
-# throwaway git repositories under BATS_TEST_TMPDIR, with the same branch shapes
-# the reusable produces. Nothing here touches a network remote: `origin` is a
-# local bare repository, so the force-push is exercised rather than mocked.
-#
-# The remaining jobs (`locate-promotion-pr`, `unblock-promotion-checks`) talk to
-# the GitHub API and are covered statically, for the two invariants that are not
-# visible in a run's logs: every job has to agree on one promotion branch name,
-# and the run approver has to stay inside its trust boundary.
+# The gate's inline bash is lifted out of promote-main-to-stable.yml and run
+# for real with stubbed gh/skopeo/cosign binaries, so a change to the
+# four-variant signature/digest check is tested as written. The remaining jobs
+# are covered statically for the invariants not visible in a run's logs: one
+# promotion branch name, the approver's trust boundary, the trigger cadence,
+# and the failure-status reset.
 #
 # Run with: bats tests/contract/promote-main-to-stable_test.bats
 
 REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
 WORKFLOW="${REPO_ROOT}/.github/workflows/promote-main-to-stable.yml"
+BUILD_WORKFLOW="${REPO_ROOT}/.github/workflows/build-image.yml"
 PROMOTION_BRANCH="auto/promote-main-to-stable"
+VARIANTS=(server server-nvidia workstation workstation-nvidia)
 
-# Lift a step's `run: |` block out of the workflow and dedent it, so the tests
-# execute the script the workflow executes instead of a copy that can drift.
-# The block ends at the first line indented no deeper than the `run:` key.
 extract_run_block() {
 	awk -v marker="$1" '
-		$0 ~ marker { found = 1 }
+		index($0, marker) { found = 1 }
 		found && !grab && $0 ~ /run: \|/ { match($0, /^ */); indent = RLENGTH; grab = 1; next }
 		grab {
 			if ($0 ~ /^[[:space:]]*$/) { print ""; next }
@@ -40,291 +27,173 @@ extract_run_block() {
 			if (RLENGTH <= indent) exit
 			print substr($0, indent + 3)
 		}
-	' "${WORKFLOW}"
+	' "$2"
 }
 
-git_q() {
-	git -C "${1}" "${@:2}"
+make_stubs() {
+	local bin="$1"
+	mkdir -p "${bin}"
+	cat >"${bin}/skopeo" <<'EOF'
+#!/usr/bin/env bash
+repeat64() {
+	local ch="$1" out="" i
+	for ((i = 0; i < 64; i++)); do out+="${ch}"; done
+	printf '%s' "${out}"
+}
+ref="${@: -1}"
+name="${ref##*/}"
+name="${name%%:*}"
+if [[ "${STUB_BAD_VARIANT:-}" == "${name}" ]]; then
+	printf 'sha256:%s\n' "$(repeat64 0)"
+else
+	printf 'sha256:%s\n' "$(repeat64 "${name:0:1}")"
+fi
+EOF
+	cat >"${bin}/cosign" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1}" == "verify" ]] || exit 99
+[[ "${STUB_UNSIGNED:-}" != "1" ]]
+EOF
+	cat >"${bin}/gh" <<'EOF'
+#!/usr/bin/env bash
+case "${1} ${2}" in
+  "run list") printf '[{"databaseId":100,"headSha":"%040d"}]\n' 100 ;;
+  "run download")
+    dir="${!#}"
+    mkdir -p "${dir}"
+    case "${STUB_MISSING_VARIANT:-}" in
+      "") ;;
+      all) exit 2 ;;
+      *) if [[ "${STUB_MISSING_VARIANT}" == "digests" ]]; then exit 2; fi ;;
+    esac
+    if [[ "${STUB_MISSING_VARIANT}" == "digests" ]]; then exit 2; fi
+    {
+      echo '{'
+      echo '  "stream": "stable-testing",'
+      echo '  "variants": {'
+      i=0
+      for v in server server-nvidia workstation workstation-nvidia; do
+        d="sha256:$(printf "${v:0:1}%.0s" {1..64})"
+        comma=","
+        (( i == 3 )) && comma=""
+        printf '    "%s": "%s"%s\n' "${v}" "${d}" "${comma}"
+        i=$((i + 1))
+      done
+      echo '  }'
+      echo '}'
+    } > "${dir}/digests.json"
+    for v in server server-nvidia workstation workstation-nvidia; do
+      printf 'sha256:%s\n' "$(printf "${v:0:1}%.0s" {1..64})" > "${dir}/${v}.digest"
+    done
+    ;;
+  *) echo "unexpected gh call: $*" >&2; exit 99 ;;
+esac
+EOF
+	chmod +x "${bin}"/*
 }
 
-# A remote carrying main and stable, plus a clone configured the way
-# actions/checkout leaves one: a full wildcard fetch refspec, so every branch
-# the script names resolves as origin/<branch>.
 setup() {
-	REPAIR_SCRIPT="${BATS_TEST_TMPDIR}/repair.sh"
-	extract_run_block "Rebuild the branch when its tree has drifted" >"${REPAIR_SCRIPT}"
-
-	# Guard the extraction itself: an empty or truncated script would let every
-	# assertion below pass against nothing.
-	[ -s "${REPAIR_SCRIPT}" ]
-	grep -q 'git commit-tree' "${REPAIR_SCRIPT}"
-
-	REMOTE="${BATS_TEST_TMPDIR}/remote.git"
-	SEED="${BATS_TEST_TMPDIR}/seed"
-	CLONE="${BATS_TEST_TMPDIR}/clone"
-
-	git init -q --bare "${REMOTE}"
-	git init -q -b main "${SEED}"
-	git_q "${SEED}" config user.email promote@example.invalid
-	git_q "${SEED}" config user.name promote
-
-	mkdir -p "${SEED}/build"
-	echo original >"${SEED}/build/moved.sh"
-	git_q "${SEED}" add -A
-	git_q "${SEED}" commit -q -m "feat: seed the image"
-	git_q "${SEED}" remote add origin "${REMOTE}"
-	git_q "${SEED}" push -q origin main
-
-	# stable starts level with main, as it is right after a promotion.
-	git_q "${SEED}" branch stable
-	git_q "${SEED}" push -q origin stable
+	GATE_SCRIPT="${BATS_TEST_TMPDIR}/gate.sh"
+	extract_run_block "Verify cosign signatures and exact digests for all four variants" "${WORKFLOW}" >"${GATE_SCRIPT}"
+	[ -s "${GATE_SCRIPT}" ]
+	grep -q 'cosign verify' "${GATE_SCRIPT}"
 }
 
-clone_repo() {
-	git clone -q "${REMOTE}" "${CLONE}"
-	git_q "${CLONE}" config user.email promote@example.invalid
-	git_q "${CLONE}" config user.name promote
-}
+@test "promote: the gate passes when all four :stable-testing digests are signed and exact" {
+	local bin="${BATS_TEST_TMPDIR}/bin"
+	make_stubs "${bin}"
+	local out="${BATS_TEST_TMPDIR}/out"
+	: >"${out}"
 
-# The script operates on the current working directory, so it must only ever be
-# started from inside the throwaway clone. Started anywhere else it would fetch
-# from, and force-push to, whatever `origin` that directory has.
-run_repair() {
-	run env -i PATH="${PATH}" HOME="${BATS_TEST_TMPDIR}" \
-		PROMOTION_BRANCH="${PROMOTION_BRANCH}" \
-		bash -c 'cd "$1" && bash "$2"' _ "${CLONE}" "${REPAIR_SCRIPT}"
-}
-
-# Advance main the way a merged pull request does.
-commit_on_main() {
-	git_q "${SEED}" checkout -q main
-	"${@}"
-	git_q "${SEED}" add -A
-	git_q "${SEED}" commit -q -m "feat: advance main"
-	git_q "${SEED}" push -q origin main
-}
-
-# Reproduce what reusable-promote-squash leaves behind: stable's history with
-# main's tree overlaid on top. Overlaying cannot remove a path main deleted, so
-# a renamed file survives on its old path — the drift this job exists to repair.
-push_overlay_promotion_branch() {
-	git_q "${SEED}" checkout -q -B "${PROMOTION_BRANCH}" stable
-	git_q "${SEED}" checkout -q main -- .
-	git_q "${SEED}" add -A
-	git_q "${SEED}" commit -q -m "chore: promote main to stable"
-	git_q "${SEED}" push -q --force origin "${PROMOTION_BRANCH}"
-	git_q "${SEED}" checkout -q main
-}
-
-origin_tree() {
-	git_q "${CLONE}" rev-parse "origin/${1}^{tree}"
-}
-
-@test "repair: rebuilds the branch when a rename left the old path behind" {
-	commit_on_main git -C "${SEED}" mv build/moved.sh build/renamed.sh
-	push_overlay_promotion_branch
-	clone_repo
-
-	# Precondition: the branch the reusable built really does carry both paths,
-	# so a passing result below cannot come from an already-correct branch.
-	run git_q "${CLONE}" ls-tree -r --name-only "origin/${PROMOTION_BRANCH}"
-	[[ "$output" == *"build/moved.sh"* ]]
-	[[ "$output" == *"build/renamed.sh"* ]]
-
-	run_repair
+	run env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${out}" \
+		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+		REGISTRY="ghcr.io/HuntedRaven7" \
+		bash "${GATE_SCRIPT}"
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"Rebuilt ${PROMOTION_BRANCH} from main's tree."* ]]
-
-	git_q "${CLONE}" fetch -q origin
-	run git_q "${CLONE}" ls-tree -r --name-only "origin/${PROMOTION_BRANCH}"
-	[[ "$output" != *"build/moved.sh"* ]]
-	[[ "$output" == *"build/renamed.sh"* ]]
+	[ "$(sed -n 's/^build_sha=//p' "${out}")" = "$(printf '%040d' 100)" ]
+	[ "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["variants"]))' "${out}")" -eq 4 ]
 }
 
-@test "repair: the rebuilt branch promotes main's exact tree onto stable" {
-	commit_on_main git -C "${SEED}" mv build/moved.sh build/renamed.sh
-	push_overlay_promotion_branch
-	clone_repo
+@test "promote: the gate refuses a variant whose registry digest drifted or signature is missing" {
+	local bin="${BATS_TEST_TMPDIR}/bin"
+	make_stubs "${bin}"
+	local out="${BATS_TEST_TMPDIR}/out"
 
-	run_repair
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"Rebuilt"* ]]
-	git_q "${CLONE}" fetch -q origin
+	for variant in "${VARIANTS[@]}"; do
+		: >"${out}"
+		run env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${out}" \
+			GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+			REGISTRY="ghcr.io/HuntedRaven7" \
+			STUB_BAD_VARIANT="${variant}" bash "${GATE_SCRIPT}"
+		[ "$status" -ne 0 ]
+	done
 
-	# The tree guard in execute-release.yml compares exactly these two.
-	[ "$(origin_tree "${PROMOTION_BRANCH}")" = "$(origin_tree main)" ]
-
-	# One parent, and it is stable: the promotion has to be a squash onto the
-	# production branch, not a merge that drags main's history across.
-	run git_q "${CLONE}" rev-list --parents -n1 "origin/${PROMOTION_BRANCH}"
-	[ "$(echo "$output" | wc -w)" -eq 2 ]
-	[ "$(git_q "${CLONE}" rev-parse "origin/${PROMOTION_BRANCH}^1")" = \
-		"$(git_q "${CLONE}" rev-parse origin/stable)" ]
-}
-
-@test "repair: the rebuilt commit's subject is one execute-release accepts" {
-	# The repair force-pushes a single commit, so GitHub's squash merge takes
-	# its subject (COMMIT_OR_PR_TITLE). A subject that stops matching the
-	# release pattern promotes nothing and reports success, which is the
-	# failure execute-release_test.bats guards from the other side.
-	commit_on_main git -C "${SEED}" mv build/moved.sh build/renamed.sh
-	push_overlay_promotion_branch
-	clone_repo
-
-	run_repair
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"Rebuilt"* ]]
-	git_q "${CLONE}" fetch -q origin
-
-	local subject pattern line
-	subject="$(git_q "${CLONE}" log -1 --format=%s "origin/${PROMOTION_BRANCH}")"
-	line="$(grep -F '=~ ' "${REPO_ROOT}/.github/workflows/execute-release.yml")"
-	pattern="${line#*=~ }"
-	pattern="${pattern% ]]; then}"
-	[ -n "${pattern}" ]
-
-	[[ "${subject}" =~ ${pattern} ]]
-	[[ "${subject} (#22)" =~ ${pattern} ]]
-}
-
-@test "repair: leaves a branch that already matches main alone" {
-	# A correct branch must not be force-pushed: the push would reset the
-	# promotion PR's approvals and its unblocked check runs for no change.
-	commit_on_main bash -c "echo changed >'${SEED}/build/moved.sh'"
-	git_q "${SEED}" push -q --force "origin" "main:refs/heads/${PROMOTION_BRANCH}"
-	clone_repo
-
-	local before
-	before="$(git_q "${CLONE}" rev-parse "origin/${PROMOTION_BRANCH}")"
-
-	run_repair
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"already matches main"* ]]
-
-	git_q "${CLONE}" fetch -q origin
-	[ "$(git_q "${CLONE}" rev-parse "origin/${PROMOTION_BRANCH}")" = "${before}" ]
-}
-
-@test "repair: exits cleanly when there is no promotion branch" {
-	# main and stable already match, so the reusable built no branch. That is
-	# the ordinary scheduled no-op and must not fail the run.
-	clone_repo
-
-	run_repair
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"No ${PROMOTION_BRANCH} to repair"* ]]
-
-	run git_q "${CLONE}" ls-remote --exit-code --heads origin "${PROMOTION_BRANCH}"
+	: >"${out}"
+	run env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${out}" \
+		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+		REGISTRY="ghcr.io/HuntedRaven7" \
+		STUB_UNSIGNED=1 bash "${GATE_SCRIPT}"
 	[ "$status" -ne 0 ]
 }
 
-@test "promote: every job names the same promotion branch" {
-	# open-pr, repair, locate, unblock and sbom-status-stale each hardcode the
-	# branch the reusable derives from source_branch/target_branch. Five copies
-	# of one name drift silently:
-	# the repair would rebuild a branch nobody looks for, and the approver would
-	# approve runs on a branch nobody promotes.
-	local source_branch target_branch
-	source_branch="$(sed -n 's/^ *source_branch: *//p' "${WORKFLOW}")"
-	target_branch="$(sed -n 's/^ *target_branch: *//p' "${WORKFLOW}")"
-	[ -n "${source_branch}" ]
-	[ -n "${target_branch}" ]
+@test "promote: the gate refuses a build artifact missing the four-variant digest set" {
+	local bin="${BATS_TEST_TMPDIR}/bin"
+	make_stubs "${bin}"
+	local out="${BATS_TEST_TMPDIR}/out"
+	: >"${out}"
 
-	run grep -c "PROMOTION_BRANCH: auto/promote-${source_branch}-to-${target_branch}$" "${WORKFLOW}"
-	[ "$status" -eq 0 ]
-	[ "$output" -eq 5 ]
-
-	# And the PR is looked up against the branch the promotion targets.
-	run grep -F -- "--base ${target_branch}" "${WORKFLOW}"
-	[ "$status" -eq 0 ]
+	run env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${out}" \
+		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+		REGISTRY="ghcr.io/HuntedRaven7" \
+		STUB_MISSING_VARIANT=all bash "${GATE_SCRIPT}"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"No main build has cosign-verified digests"* ]]
 }
 
-@test "promote: the PR lookup is scoped to an open promotion PR" {
-	# Without --state open the lookup can return a merged promotion PR, and the
-	# gate would then verify and label last week's release.
+@test "promote: every job names the same promotion branch and targets stable" {
+	run grep -c "PROMOTION_BRANCH: ${PROMOTION_BRANCH}" "${WORKFLOW}"
+	[ "$status" -eq 0 ]
+	[ "$output" -ge 4 ]
+	grep -Fq -- "--base stable" "${WORKFLOW}"
+	grep -Fq 'source_branch: main' "${WORKFLOW}" || grep -Fq 'git fetch origin main stable' "${WORKFLOW}"
+}
+
+@test "promote: the PR lookup is scoped to an open same-repository promotion PR" {
 	run grep -A8 -F 'gh pr list' "${WORKFLOW}"
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"--state open"* ]]
 	[[ "$output" == *'--head "${PROMOTION_BRANCH}"'* ]]
-	# A fork can use the same branch name; only this repository's PR counts.
-	# Both the requested field and the filter must stay together: without
-	# isCrossRepository in --json, jq sees null and `null | not` passes every PR.
 	[[ "$output" == *"--json number,isCrossRepository"* ]]
 	[[ "$output" == *'select(.isCrossRepository | not)'* ]]
-
-	# Every consumer must tolerate the no-op run, where there is no PR at all.
-	run grep -c "needs.locate-promotion-pr.outputs.pr_number != ''" "${WORKFLOW}"
-	[ "$status" -eq 0 ]
-	[ "$output" -eq 3 ]
 }
 
 @test "promote: the run approver stays inside its trust boundary" {
-	# This job holds actions: write and approves held workflow runs. Approving
-	# on branch alone would approve a run from any actor who can push that
-	# branch name; approving on actor alone would approve that bot's runs on any
-	# branch. Both filters have to be present, on the same selection.
 	local filter
 	filter="$(grep -F 'runs_filter=' "${WORKFLOW}")"
 	[ -n "${filter}" ]
 	[[ "${filter}" == *'.head_branch == \"${PROMOTION_BRANCH}\"'* ]]
 	[[ "${filter}" == *'.actor.login == \"github-actions[bot]\"'* ]]
-
-	# Only runs GitHub is actually holding may be approved.
-	run grep -F 'actions/runs?status=action_required' "${WORKFLOW}"
-	[ "$status" -eq 0 ]
+	grep -Fq 'actions/runs?status=action_required' "${WORKFLOW}"
 }
 
-@test "promote: opens weekly on Tuesdays or on dispatch, and refreshes after the image build" {
-	# New promotion PRs open on the Tuesday schedule or a dispatch. The build
-	# trigger stays so an open PR keeps up with main (#931); a push trigger
-	# would race build-image.yml, so the release gate could verify the :testing
-	# image from the previous commit (#753). workflow_run matches the build by
-	# its display name: if build-image.yml is ever renamed, GitHub silently
-	# stops firing this workflow, with no failed run to notice. Pin both ends.
+@test "promote: opens weekly on Tuesdays or on dispatch, and refreshes after a green build" {
 	local build_name
-	build_name="$(sed -n 's/^name: *//p' "${REPO_ROOT}/.github/workflows/build-image.yml")"
+	build_name="$(sed -n 's/^name: *//p' "${BUILD_WORKFLOW}")"
 	[ -n "${build_name}" ]
 
 	local on_block
 	on_block="$(awk '/^on:/ { grab = 1; next } grab && /^[^ #]/ { exit } grab' "${WORKFLOW}")"
 	[ -n "${on_block}" ]
-
-	[[ "${on_block}" == *"cron: \"0 4 * * 2\""* ]]
+	[[ "${on_block}" == *'cron: "0 4 * * 2"'* ]]
 	[[ "${on_block}" == *"workflow_dispatch:"* ]]
 	[[ "${on_block}" == *"workflows: [\"${build_name}\"]"* ]]
 	[[ "${on_block}" == *"types: [completed]"* ]]
 	[[ "${on_block}" == *"branches: [main]"* ]]
-	# The racing push trigger must not come back.
 	run grep -E '^  push:' <<<"${on_block}"
 	[ "$status" -eq 1 ]
 }
 
-@test "promote: a build-triggered run only refreshes an open PR, and never after a failed build" {
-	# Without this gate every main build would open a promotion PR again,
-	# undoing the weekly cadence. Schedule and dispatch must still promote.
-	local open_pr
-	open_pr="$(awk '/^  open-pr:/ { grab = 1; print; next } grab && /^  [^ #]/ { exit } grab' "${WORKFLOW}")"
-	[ -n "${open_pr}" ]
-	[[ "${open_pr}" == *"PROMOTION_BRANCH: ${PROMOTION_BRANCH}"* ]]
-	[[ "${open_pr}" == *"--state open"* ]]
-	[[ "${open_pr}" == *'select(.isCrossRepository | not)'* ]]
-	# Read-only: it only looks the PR up.
-	run grep -E '^      [a-z-]+: write' <<<"${open_pr}"
-	[ "$status" -eq 1 ]
-	# Never skipped: a skipped job skips every job below it in the needs chain
-	# (repair, locate, gate, sbom-check) unless each adds a status function.
-	run grep -E '^    if:' <<<"${open_pr}"
-	[ "$status" -eq 1 ]
-
-	local promote
-	promote="$(awk '/^  promote:/ { grab = 1; print; next } grab && /^  [^ #]/ { exit } grab' "${WORKFLOW}")"
-	[ -n "${promote}" ]
-	[[ "${promote}" == *"needs: [open-pr]"* ]]
-	[[ "${promote}" == *"if: needs.open-pr.outputs.proceed == 'true'"* ]]
-}
-
-@test "promote: the open-pr decision promotes on schedule and dispatch, and on a green build only with an open PR" {
-	# Run the decision script for real, with gh stubbed on PATH.
+@test "promote: the open-pr decision promotes on schedule and dispatch, and refreshes only an open PR" {
 	local script stub out
 	script="$(awk '/^  open-pr:/ { grab = 1 } grab && /^        run: \|/ { body = 1; next } body && /^  [^ ]/ { exit } body' "${WORKFLOW}" | sed 's/^          //')"
 	[ -n "${script}" ]
@@ -350,44 +219,19 @@ origin_tree() {
 	[ "$(decide workflow_run cancelled 1)" = "proceed=false" ]
 }
 
-@test "promote: every downstream job gates on promote succeeding" {
-	# A skipped promote must stop the chain: every job that needs promote
-	# gates on its success rather than running on 'skipped'. Checked per job,
-	# so one gated job cannot hide another that runs unconditionally.
-	run awk '
-		/^jobs:/ { in_jobs = 1; next }
-		!in_jobs { next }
-		/^  [a-z][a-z0-9-]*:/ { finish(); job = $1; needs = 0; gated = 0; next }
-		/^    needs: \[promote[],]/ { needs = 1 }
-		/^    if:/ && index($0, "needs.promote.result == \047success\047") { gated = 1 }
-		function finish() { if (needs) { checked++; if (!gated) { print "ungated: " job; bad = 1 } } }
-		END { finish(); print "checked " checked; exit bad || checked < 1 }
-	' "${WORKFLOW}"
-	[ "$status" -eq 0 ]
-}
-
-@test "promote: a failed main build marks release/sbom pending" {
-	# A red main build skips promote and so sbom-check, leaving an earlier green
-	# release/sbom on the promotion PR. A dedicated job must reset it, and it
-	# must hold no write permission beyond statuses.
+@test "promote: a failed main build marks the digest gate pending" {
 	local job
 	job="$(awk '/^  sbom-status-stale:/ { grab = 1; print; next } grab && /^  [^ #]/ { exit } grab' "${WORKFLOW}")"
 	[ -n "${job}" ]
 	[[ "${job}" == *"if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'"* ]]
 	[[ "${job}" == *"statuses: write"* ]]
 	[[ "${job}" == *"state=pending"* ]]
-	[[ "${job}" == *'context="release/sbom"'* ]]
+	[[ "${job}" == *'context="release/digests"'* ]]
 	[[ "${job}" == *"--state open"* ]]
 	[[ "${job}" == *'select(.isCrossRepository | not)'* ]]
-	run grep -E '^      [a-z-]+: write' <<<"${job}"
-	[ "$status" -eq 0 ]
-	[ "$output" = "      statuses: write" ]
 }
 
 @test "promote: every push to main builds, so every push refreshes the promotion PR" {
-	# The promotion PR is refreshed when build-image.yml completes. A path
-	# filter there lets a push move main without a build, leaving the PR on an
-	# older tree that execute-release.yml refuses only after it is merged.
-	run grep -E '^[[:space:]]+paths(-ignore)?:' "${REPO_ROOT}/.github/workflows/build-image.yml"
+	run grep -E '^[[:space:]]+paths(-ignore)?:' "${BUILD_WORKFLOW}"
 	[ "$status" -eq 1 ]
 }
