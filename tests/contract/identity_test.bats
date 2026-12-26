@@ -63,7 +63,9 @@ assert_same_name() {
     done
 }
 
-@test "identity: no Bluefin or finpilot identity remains in active workflow lines" {
-    run bash -c "grep -rnE 'finpilot|projectbluefin|ublue-os/(brew|packages)' '${REPO_ROOT}/.github/workflows' | grep -vE ':[0-9]+:[[:space:]]*#'"
+@test "identity: no finpilot or Bluefin OCI layer identity remains in active workflow lines" {
+    # projectbluefin/actions is distribution-agnostic tooling and stays; only
+    # Bluefin image layers and the old finpilot name are forbidden.
+    run bash -c "grep -rnE 'finpilot|projectbluefin/(common|base|finpilot)|ublue-os/(brew|packages)' '${REPO_ROOT}/.github/workflows' | grep -vE ':[0-9]+:[[:space:]]*#'"
     [ "$status" -ne 0 ]
 }

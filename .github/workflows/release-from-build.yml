@@ -57,6 +57,11 @@ on:
         required: false
         default: ""
         type: string
+      tag:
+        description: "Optional semver tag for Conventional Commits release notes"
+        required: false
+        default: ""
+        type: string
     outputs:
       digest:
         description: "Promoted digest (server variant, for compatibility)"
@@ -237,69 +242,79 @@ jobs:
           done
           cp release-assets/digests/digests.json release-assets/digests.json
 
+      - name: Resolve release tag and four-variant table
+        id: meta
+        shell: bash
+        env:
+          STREAM_NAME: ${{ inputs.stream_name }}
+          PROJECT_NAME: ${{ inputs.project_name }}
+          DIGESTS_JSON: ${{ steps.build_run.outputs.digests_json }}
+        run: |
+          set -euo pipefail
+          tag="${STREAM_NAME}-$(date -u +%Y%m%d)"
+          variants_json="$(jq -c '[.variants | to_entries[] | {name: .key, tag: ":stable", digest: .value}]' \
+            <<<"${DIGESTS_JSON}")"
+          {
+            echo "tag=${tag}"
+            echo "title=${tag}: ${PROJECT_NAME} ${STREAM_NAME}"
+            echo "variants_json<<EOF"
+            echo "${variants_json}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      # create-release renders the SBOM-backed release card and four-variant
+      # digest table. Its primary SBOM is the one bound above to the exact
+      # promoted server digest; the other three SBOMs were verified the same way.
       - name: Create GitHub release
+        uses: projectbluefin/actions/bootc-build/create-release@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          sbom-path: release-assets/server.sbom.json
+          sbom-filename: server.spdx.json
+          tag: ${{ steps.meta.outputs.tag }}
+          target-sha: ${{ steps.build_run.outputs.head_sha }}
+          title: ${{ steps.meta.outputs.title }}
+          image: ${{ inputs.image }}/server
+          digest: ${{ steps.digest.outputs.digest }}
+          repo: ${{ github.repository }}
+          project-name: ${{ inputs.project_name }}
+          badge-label: ${{ inputs.badge_label }}
+          docs-url: ${{ inputs.docs_url }}
+          cert-identity-regexp: ${{ inputs.cert_identity_regexp }}
+          notable-packages: >-
+            [{"sbom_name":"bootc","label":"bootc"},{"sbom_name":"uupd","label":"uupd"}]
+          variants-json: ${{ steps.meta.outputs.variants_json }}
+          enable-desktop-screenshot: "false"
+          github-token: ${{ github.token }}
+
+      - name: Attach four-variant digest files
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          STREAM_NAME: ${{ inputs.stream_name }}
-          PROJECT_NAME: ${{ inputs.project_name }}
-          IMAGE: ${{ inputs.image }}
-          CERT_IDENTITY_REGEXP: ${{ inputs.cert_identity_regexp }}
-          DOCS_URL: ${{ inputs.docs_url }}
-          TARGET_SHA: ${{ steps.build_run.outputs.head_sha }}
-          DIGESTS_JSON: ${{ steps.build_run.outputs.digests_json }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          registry="${IMAGE,,}"
-          tag="${STREAM_NAME}-$(date -u +%Y%m%d)"
-          notes="${tag}.md"
-          {
-            echo "# ${PROJECT_NAME} ${STREAM_NAME}"
-            echo ""
-            echo "Promoted exact signed digests (no rebuild on \`${STREAM_NAME}\`):"
-            echo ""
-            echo "| Variant | Digest |"
-            echo "| --- | --- |"
-            for variant in server server-nvidia workstation workstation-nvidia; do
-              d="$(jq -r --arg v "${variant}" '.variants[$v]' <<<"${DIGESTS_JSON}")"
-              echo "| \`${variant}\` | \`${d}\` |"
-            done
-            echo ""
-            echo "## Verify signatures"
-            echo ""
-            echo '```bash'
-            for variant in server server-nvidia workstation workstation-nvidia; do
-              d="$(jq -r --arg v "${variant}" '.variants[$v]' <<<"${DIGESTS_JSON}")"
-              echo "cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
-              echo "  --certificate-identity-regexp '${CERT_IDENTITY_REGEXP}' \\"
-              echo "  ${registry}/${variant}@${d}"
-            done
-            echo '```'
-            if [[ -n "${DOCS_URL}" ]]; then
-              echo ""
-              echo "More: ${DOCS_URL}"
-            fi
-            echo ""
-            echo "## Changes"
-            echo ""
-            prior="$(git describe --tags --abbrev=0 --match "${STREAM_NAME}-*" 2>/dev/null || true)"
-            if [[ -n "${prior}" ]]; then
-              git log --no-merges --pretty='- %s (%h)' "${prior}..${TARGET_SHA}"
-            else
-              git log --no-merges -n 50 --pretty='- %s (%h)' "${TARGET_SHA}"
-            fi
-          } > "${notes}"
-          assets=()
-          for f in release-assets/*.sbom.json release-assets/*.digest release-assets/*.sha256 release-assets/digests.json; do
-            [[ -f "${f}" ]] && assets+=("${f}")
-          done
-          if gh release view "${tag}" --repo "${REPOSITORY}" >/dev/null 2>&1; then
-            gh release edit "${tag}" --repo "${REPOSITORY}" \
-              --title "${tag}: ${PROJECT_NAME} ${STREAM_NAME}" --notes-file "${notes}" \
-              --target "${TARGET_SHA}" -- "${assets[@]}"
-          else
-            gh release create "${tag}" --repo "${REPOSITORY}" \
-              --title "${tag}: ${PROJECT_NAME} ${STREAM_NAME}" --notes-file "${notes}" \
-              --target "${TARGET_SHA}" -- "${assets[@]}"
-          fi
+          gh release upload "${TAG}" --repo "${REPOSITORY}" --clobber \
+            release-assets/*.digest release-assets/*.sha256 release-assets/digests.json
+
+  semver-release:
+    name: Generate Conventional Commits notes ${{ inputs.tag }}
+    if: inputs.tag != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Generate release notes
+        id: release-notes
+        uses: projectbluefin/actions/bootc-build/generate-release-notes@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          tag: ${{ inputs.tag }}
+          output-file: CHANGELOG.md
+          github-token: ${{ github.token }}

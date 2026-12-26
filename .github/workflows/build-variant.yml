@@ -82,8 +82,6 @@ jobs:
       RECHUNK_MAX_LAYERS: ${{ inputs.rechunk_max_layers }}
       # renovate: datasource=github-releases depName=casey/just
       JUST_VERSION: "1.60.0"
-      # renovate: datasource=github-releases depName=sigstore/cosign-installer
-      COSIGN_VERSION: "v4.1.4"
       # renovate: datasource=github-releases depName=anchore/syft
       SYFT_VERSION: "v1.44.0"
 
@@ -101,7 +99,7 @@ jobs:
             server|server-nvidia|workstation|workstation-nvidia) ;;
             *) echo "::error::Unknown variant '${VARIANT}'"; exit 1 ;;
           esac
-          echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "${GITHUB_ENV}"
+          echo "IMAGE_REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "${GITHUB_ENV}"
           echo "IMAGE_REF=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${VARIANT}:${STREAM}" >> "${GITHUB_ENV}"
           if [[ "${{ inputs.run_e2e }}" == "true" ]]; then
             if [[ -w /dev/kvm ]]; then
@@ -140,14 +138,6 @@ jobs:
           tar xzf "${syft_asset}" -C /tmp syft
           sudo install -m 0755 /tmp/syft /usr/local/bin/syft
           syft version
-          if [[ "${{ inputs.sign_image }}" == "true" ]]; then
-            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
-              -o /tmp/cosign-installer.sh \
-              "https://raw.githubusercontent.com/sigstore/cosign-installer/${COSIGN_VERSION}/install-cosign.sh"
-            COSIGN_INSTALL_ALL=1 COSIGN_VERSION="${COSIGN_VERSION}" bash /tmp/cosign-installer.sh
-            echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
-            "${HOME}/.local/bin/cosign" version
-          fi
 
       # Static gates on the sources that go into every variant. Same checks run
       # in pr-validation.yml for fast feedback without a container build.
@@ -226,20 +216,14 @@ jobs:
           sudo podman run --rm --privileged "${LOCAL_REF}" \
             /usr/bin/bash -c 'exec bootc container lint --fatal-warnings'
 
+      # OCI-native chunkah rechunk behind ENABLE_RECHUNKING; action pins chunkah
+      # and preserves OCI labels including containers.bootc=1.
       - name: Optional chunkah rechunk
         if: inputs.enable_rechunking == true
-        shell: bash
-        run: |
-          set -euo pipefail
-          export CHUNKAH_CONFIG_STR="$(sudo podman inspect "${LOCAL_REF}")"
-          sudo podman run --rm \
-            --mount="type=image,src=${LOCAL_REF},dest=/chunkah,ro" \
-            -e CHUNKAH_CONFIG_STR \
-            quay.io/coreos/chunkah:latest build \
-              --max-layers "${RECHUNK_MAX_LAYERS}" \
-              --label ostree.commit- --label ostree.final-diffid- \
-              -t "localhost/${VARIANT}-chunked:ci" | sudo podman load
-          sudo podman tag "localhost/${VARIANT}-chunked:ci" "${LOCAL_REF}"
+        uses: projectbluefin/actions/bootc-build/chunka@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          source-image: ${{ env.LOCAL_REF }}
+          max-layers: ${{ env.RECHUNK_MAX_LAYERS }}
 
       # Authoritative pin-drift and variant-invariant gate. Loads build/pins.env
       # plus every build/pins-*.env and compares the real `pacman -Q` output
@@ -395,45 +379,115 @@ jobs:
           sudo -E "$(command -v just)" sbom "${VARIANT}" "${STREAM}" sbom-current
           [[ -s "sbom-current/${VARIANT}.sbom.json" ]]
 
-      - name: Push image and write digest files
-        id: publish
+      - name: Generate tags
+        id: generate-tags
+        if: inputs.push_image == true
+        uses: projectbluefin/actions/bootc-build/generate-tags@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          base-name: ${{ inputs.variant }}
+          stream-name: ${{ inputs.stream }}
+          version-label: ${{ steps.meta.outputs.version }}
+          event-name: ${{ github.event_name }}
+
+      # A main build never publishes :stable or :gts: those tags only move by
+      # digest promotion in execute-release.yml.
+      - name: Finalize branch tags
+        id: branch-tags
         if: inputs.push_image == true
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.github_token }}
+          GENERATED_TAGS: ${{ steps.generate-tags.outputs.tags }}
+          DEFAULT_TAG: ${{ inputs.stream }}
         run: |
           set -euo pipefail
-          printf '%s' "${GH_TOKEN}" | sudo podman login ghcr.io \
-            -u "${GITHUB_ACTOR}" --password-stdin
-          printf '%s' "${GH_TOKEN}" | skopeo login ghcr.io \
-            -u "${GITHUB_ACTOR}" --password-stdin
-          sudo podman tag "${LOCAL_REF}" "${IMAGE_REF}"
-          sudo podman push "${IMAGE_REF}"
-          digest="$(skopeo inspect --format '{{.Digest}}' "docker://${IMAGE_REF}")"
-          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
-            echo "::error::Invalid pushed digest '${digest}'"; exit 1;
+          read -r -a generated_tags <<< "${GENERATED_TAGS}"
+          branch_tags=()
+          add_tag() {
+            local candidate="$1" existing
+            for existing in "${branch_tags[@]:-}"; do
+              [[ "${existing}" == "${candidate}" ]] && return
+            done
+            branch_tags+=("${candidate}")
+          }
+          for tag in "${generated_tags[@]}"; do
+            if [[ "${tag}" == "stable" || "${tag}" == "gts" || "${tag}" =~ ^(stable|gts)-[0-9] ]]; then
+              continue
+            fi
+            add_tag "${tag}"
+          done
+          add_tag "${DEFAULT_TAG}"
+          echo "tags=${branch_tags[*]}" >> "${GITHUB_OUTPUT}"
+          echo "default-tag=${DEFAULT_TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Tag images
+        if: inputs.push_image == true
+        shell: bash
+        env:
+          ALIAS_TAGS: ${{ steps.branch-tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          sudo -E "$(command -v just)" tag-images "${VARIANT}" "${STREAM}" "${ALIAS_TAGS}"
+
+      - name: Push image
+        id: push
+        if: inputs.push_image == true
+        uses: projectbluefin/actions/bootc-build/push-image@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          image-name: ${{ inputs.variant }}
+          tags: ${{ steps.branch-tags.outputs.tags }}
+          default-tag: ${{ steps.branch-tags.outputs.default-tag }}
+          github-token: ${{ secrets.github_token }}
+
+      - name: Write digest files
+        id: digest-files
+        if: inputs.push_image == true
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error::Invalid pushed digest '${IMAGE_DIGEST}'"; exit 1;
           }
           mkdir -p dist
-          printf '%s\n' "${digest}" > "dist/${VARIANT}.digest"
-          printf '%s\n' "${digest#sha256:}" > "dist/${VARIANT}.sha256"
-          printf '%s\n' "${IMAGE_REF}@${digest}" > "dist/${VARIANT}.ref"
-          printf '%s\n' "${digest}" > "sbom-current/image-digest"
-          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
-          echo "Pushed ${IMAGE_REF}@${digest}"
+          printf '%s\n' "${IMAGE_DIGEST}" > "dist/${VARIANT}.digest"
+          printf '%s\n' "${IMAGE_DIGEST#sha256:}" > "dist/${VARIANT}.sha256"
+          printf '%s\n' "${IMAGE_REF}@${IMAGE_DIGEST}" > "dist/${VARIANT}.ref"
+          printf '%s\n' "${IMAGE_DIGEST}" > "sbom-current/image-digest"
+          echo "digest=${IMAGE_DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed ${IMAGE_REF}@${IMAGE_DIGEST}"
 
-      - name: Sign pushed digest with cosign (keyless OIDC)
+      # Keyless OIDC signing via Fulcio, with the bootc-compatible legacy .sig
+      # tag (--new-bundle-format=false) set by the factory action.
+      - name: Sign and publish
+        id: sign
+        if: inputs.sign_image == true
+        continue-on-error: true
+        uses: projectbluefin/actions/bootc-build/sign-and-publish@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          image: ${{ env.IMAGE_REGISTRY }}/${{ inputs.variant }}
+          digest: ${{ steps.push.outputs.digest }}
+          signing-mode: keyless
+          generate-sbom: false
+          push-attestation: true
+          certificate-identity-regexp: https://github.com/${{ github.repository }}/.github/workflows/
+          github-token: ${{ secrets.github_token }}
+
+      - name: Verify keyless signature
         if: inputs.sign_image == true
         shell: bash
         env:
-          COSIGN_EXPERIMENTAL: "1"
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
-          digest="$(<"dist/${VARIANT}.digest")"
-          cosign sign --yes "${IMAGE_REF%:*}"@"${digest}"
+          if [[ "${{ steps.sign.outputs.image-signed }}" != "true" ]]; then
+            echo "::error::sign-and-publish did not produce a verifiable signature"
+            exit 1
+          fi
           cosign verify \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/" \
-            "${IMAGE_REF%:*}"@"${digest}"
+            "${IMAGE_REGISTRY}/${VARIANT}@${IMAGE_DIGEST}"
 
       - name: Upload digest files
         if: inputs.push_image == true
@@ -462,5 +516,5 @@ jobs:
             echo "**Version:** ${{ steps.meta.outputs.version }}"
             echo "**Pins verified:** $(wc -l < expected.pins)"
             echo "**Packages:** $(wc -l < pacman-q.txt)"
-            echo "**Digest:** ${{ steps.publish.outputs.digest || 'not published (read-only run)' }}"
+            echo "**Digest:** ${{ steps.digest-files.outputs.digest || 'not published (read-only run)' }}"
           } >> "${GITHUB_STEP_SUMMARY}"

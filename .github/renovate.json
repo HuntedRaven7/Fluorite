@@ -81,6 +81,12 @@
       "automerge": true
     },
     {
+      "description": "First-party projectbluefin/** actions are distribution-agnostic tooling shared with Fluorite; automerge their pinned digest updates immediately (projectbluefin/actions stays tracked so digest PRs remain valid).",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["projectbluefin/**"],
+      "automerge": true
+    },
+    {
       "description": "Gems [gems] pins are published by HuntedRaven7/Gems; keep them automerged on patch/minor while CI verifies pacman -Q against build/pins*.env.",
       "matchDatasources": ["custom.gems-sources"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest", "patch", "minor"],
@@ -93,9 +99,9 @@
       "automerge": true
     },
     {
-      "description": "Third-party GitHub Actions (everything except Homebrew/actions, which tracks a moving branch) are safe to automerge once their release is three days old.",
+      "description": "Third-party GitHub Actions (everything except first-party projectbluefin/** and Homebrew/actions, which tracks a moving branch) are safe to automerge once their release is three days old.",
       "matchManagers": ["github-actions"],
-      "matchPackageNames": ["!Homebrew/actions"],
+      "matchPackageNames": ["!projectbluefin/**", "!Homebrew/actions"],
       "automerge": true,
       "minimumReleaseAge": "3 days"
     },
@@ -106,7 +112,8 @@
       "automerge": false
     },
     {
-      "description": "The release workflows are human-merge paths. Give their updates their own branches and hold non-pin changes for a person.",
+      "description": "Action updates in the release workflows stay on their own branches and hold non-pin changes for a person.",
+      "matchManagers": ["github-actions"],
       "matchFileNames": [
         ".github/workflows/build-image.yml",
         ".github/workflows/execute-release.yml",
@@ -116,7 +123,8 @@
       "automerge": false
     },
     {
-      "description": "Pin-only bumps to the release workflows still automerge once checks pass.",
+      "description": "Pin-only action bumps to the release workflows still automerge once checks pass.",
+      "matchManagers": ["github-actions"],
       "matchFileNames": [
         ".github/workflows/build-image.yml",
         ".github/workflows/execute-release.yml",

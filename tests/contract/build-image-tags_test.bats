@@ -105,7 +105,10 @@ EOF
 	grep -Fq 'build/pins.env build/pins-*.env' "${VARIANT_WORKFLOW}"
 	grep -Fq 'tests/qemu/run-e2e.sh' "${VARIANT_WORKFLOW}"
 	grep -Fq 'test -x tests/qemu/run-e2e.sh' "${VARIANT_WORKFLOW}"
-	grep -Fq 'cosign sign --yes' "${VARIANT_WORKFLOW}"
+	grep -Fq 'projectbluefin/actions/bootc-build/generate-tags@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
+	grep -Fq 'projectbluefin/actions/bootc-build/push-image@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
+	grep -Fq 'projectbluefin/actions/bootc-build/sign-and-publish@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
+	grep -Fq 'projectbluefin/actions/bootc-build/chunka@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
 	grep -Fq 'ENABLE_RECHUNKING' "${VARIANT_WORKFLOW}"
 }
 

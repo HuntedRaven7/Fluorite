@@ -75,14 +75,11 @@ jobs:
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
 
-      - name: Find existing alert issue
+      - name: Check for existing alert issue
         id: find
-        shell: bash
-        run: |
-          set -euo pipefail
-          number=$(gh api --paginate "repos/${REPO}/issues?state=all&per_page=100" \
-            --jq ".[] | select(.title == \"${ALERT_TITLE}\") | .number" | head -n1 || true)
-          echo "issue_number=${number}" >> "${GITHUB_OUTPUT}"
+        uses: projectbluefin/actions/actions/find-alert-issue@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          title: "[CI] Build and Push Image failed on main"
 
       - name: Create or reopen alert issue
         if: github.event.workflow_run.conclusion != 'success' && (github.event.workflow_run.conclusion != 'cancelled' || (steps.jobs.outputs.count != '0' && steps.superseded.outputs.found != 'true'))

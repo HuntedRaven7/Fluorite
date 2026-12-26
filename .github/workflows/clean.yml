@@ -17,57 +17,15 @@ jobs:
     permissions:
       contents: read
       packages: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      REPO: ${{ github.repository }}
     steps:
-      - name: Delete old versions of the four variant packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          cutoff="$(date -u -d '90 days ago' +%s)"
-          # Channel tags are never deleted by age; an image behind :stable that
-          # has not been promoted for 90 days must stay available.
-          protected=',stable,stable-testing,testing,ci,'
-          for variant in server server-nvidia workstation workstation-nvidia; do
-            versions="$(gh api --paginate \
-              "repos/${REPO}/packages/container/${variant}/versions?per_page=100" || true)"
-            [[ -n "${versions}" ]] || continue
-            echo "Processing ${variant}"
-            tags="$(jq -r --arg v "${variant}" '
-              .[] | "\(.id)\t\(.created_at)\t\((.metadata.container.tags // []) | join(","))"' \
-              <<<"${versions}")"
-            keep_tagged=0
-            keep_untagged=0
-            # Newest first: keep the most recent 7 tagged and 7 untagged
-            # versions, and never touch a protected channel tag.
-            while IFS=$'\t' read -r id created tags_csv; do
-              [[ -n "${id}" ]] || continue
-              ts="$(date -u -d "${created}" +%s)"
-              if [[ -n "${tags_csv}" ]]; then
-                protected_hit=0
-                IFS=',' read -r -a tag_list <<<"${tags_csv}"
-                for tag in "${tag_list[@]}"; do
-                  [[ "${protected}" == *",${tag},"* ]] && protected_hit=1
-                done
-                if (( protected_hit == 1 )); then
-                  echo "  keeping protected ${id} (${tags_csv})"
-                  continue
-                fi
-                if (( keep_tagged < 7 )); then
-                  keep_tagged=$((keep_tagged + 1))
-                  continue
-                fi
-              else
-                if (( keep_untagged < 7 )); then
-                  keep_untagged=$((keep_untagged + 1))
-                  continue
-                fi
-              fi
-              if (( ts < cutoff )); then
-                echo "  deleting ${id} (${created}, ${tags_csv:-untagged})"
-                gh api -X DELETE \
-                  "repos/${REPO}/packages/container/${variant}/versions/${id}" >/dev/null
-              fi
-            done <<<"${tags}"
-          done
+      - name: Cleanup old images
+        uses: projectbluefin/actions/bootc-build/ghcr-cleanup@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          packages: server,server-nvidia,workstation,workstation-nvidia
+          older-than: 90 days
+          keep-n-tagged: 7
+          keep-n-untagged: 7
+          # Channel tags are never deleted by age: :stable may go 90 days
+          # without a promotion while installed systems still follow it.
+          exclude-tags: stable,stable-testing,testing,ci
+          github-token: ${{ secrets.GITHUB_TOKEN }}

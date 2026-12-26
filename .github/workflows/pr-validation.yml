@@ -1,10 +1,11 @@
 ---
 # Fast static PR gate for the Arch bootc family.
 #
-# The per-variant container build, bootc lint, pin-drift check and QEMU E2E
-# hook live in build-variant.yml (called by pr-build.yml and build-image.yml).
-# This workflow runs everything that can be checked before a container build,
-# plus the promotion PR's tree guard.
+# projectbluefin/actions/bootc-build/validate-pr owns just check, shellcheck,
+# hadolint and pre-commit (with all their action pins in one place). This
+# workflow adds the Arch-specific pin/PKGBUILD, forbidden-layer and build-tool
+# gates. The per-variant container build, bootc lint, pin-drift check and QEMU
+# E2E hook live in build-variant.yml (called by pr-build.yml and build-image.yml).
 name: PR Validation
 
 on:
@@ -23,8 +24,6 @@ concurrency:
 env:
   # renovate: datasource=github-releases depName=casey/just
   JUST_VERSION: "1.60.0"
-  # renovate: datasource=github-releases depName=hadolint/hadolint
-  HADOLINT_VERSION: "v2.17.0"
 
 jobs:
   validate:
@@ -58,12 +57,34 @@ jobs:
           fi
           echo "The promotion tree matches main."
 
-      - name: Install tools
+      # The repository's shell scripts are the *.sh files git tracks — the same
+      # definition `just lint` uses.
+      - name: Resolve shellcheck scope
+        id: shell-scope
+        shell: bash
+        run: |
+          glob="$(git ls-files '*.sh' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+          echo "glob=${glob}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved shellcheck scope: ${glob}"
+
+      - name: Validate
+        uses: projectbluefin/actions/bootc-build/validate-pr@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        with:
+          shellcheck-glob: ${{ steps.shell-scope.outputs.glob }}
+          dockerfile: "Containerfile"
+          hadolint-config: ".github/hadolint.yaml"
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # main
+        with:
+          stable: true
+
+      - name: Install bats, just, flatpak, podman and skopeo
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bats shellcheck flatpak podman skopeo
+          sudo apt-get install -y --no-install-recommends bats flatpak podman skopeo
           base="https://github.com/casey/just/releases/download/${JUST_VERSION}"
           asset="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
           curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "${asset}" "${base}/${asset}"
@@ -71,37 +92,7 @@ jobs:
           grep -F "${asset}" SHA256SUMS | sha256sum -c -
           tar xzf "${asset}" -C /tmp just
           sudo install -m 0755 /tmp/just /usr/local/bin/just
-          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
-            -o /tmp/hadolint "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
-          sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
           just --version
-          hadolint --version
-
-      - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # main
-        with:
-          stable: true
-
-      - name: Shellcheck
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t scripts < <(git ls-files '*.sh')
-          if (( ${#scripts[@]} == 0 )); then
-            echo "::error::No shell scripts tracked"
-            exit 1
-          fi
-          printf 'Shellchecking %s scripts\n' "${#scripts[@]}"
-          shellcheck "${scripts[@]}"
-          just lint
-
-      - name: Hadolint
-        shell: bash
-        run: hadolint --config .github/hadolint.yaml Containerfile
-
-      - name: Just syntax
-        shell: bash
-        run: just check
 
       - name: Unit and contract tests
         shell: bash
@@ -129,8 +120,7 @@ jobs:
           for f in "${pins[@]}"; do
             echo "Checking ${f}"
             bash -n "${f}"
-            # Two accepted line shapes: exact `pkg=ver-rel` pins (lowercase
-            # package name, numeric version) and uppercase shell variables in
+            # Exact `pkg=ver-rel` pins plus uppercase shell variables in
             # sourced helper files such as build/pins-nvidia.env.
             while IFS= read -r line; do
               if [[ "${line}" =~ ^[a-z0-9][a-z0-9_.+-]*=[0-9][^[:space:]]*$ ]]; then
@@ -157,14 +147,13 @@ jobs:
           grep -qE '^pkgname=\(.*linux-rc.*linux-rc-headers' "${pkgbuild}" || \
             grep -qE '^pkgname=linux-rc' "${pkgbuild}"
           # The RC source must be pinned: either a kernel.org RC tarball or a
-          # signed, pinned kernel.org git tag (never a floating "latest" ref).
+          # signed, pinned kernel.org git tag.
           if ! grep -qE 'https://cdn\.kernel\.org/pub/linux/kernel/v[0-9]+\.x/linux-[0-9]+\.[0-9]+-rc[0-9]+\.tar\.(xz|zst)' "${pkgbuild}"; then
             grep -qE 'git\+https://git\.kernel\.org/pub/scm/linux/kernel/git/torvalds/linux\.git\?signed#tag=v[0-9]+\.[0-9]+-rc[0-9]+' "${pkgbuild}"
             grep -qE '^validpgpkeys=\(' "${pkgbuild}"
           fi
           grep -qE '^_arch_config_commit=[0-9a-f]{40}$' "${pkgbuild}"
           grep -qE '^_arch_config_sha256=[0-9a-f]{64}$' "${pkgbuild}"
-          # linux-rc / linux-rc-headers versions must agree with the pins.
           rc_ver="$(sed -nE 's/^pkgver=([0-9][^[:space:]]*)$/\1/p' "${pkgbuild}" | head -n1)"
           rc_rel="$(sed -nE 's/^pkgrel=([0-9][^[:space:]]*)$/\1/p' "${pkgbuild}" | head -n1)"
           want="${rc_ver}-${rc_rel}"
@@ -184,8 +173,6 @@ jobs:
           shopt -s nullglob
           sources=(Containerfile Justfile build/*.sh build/*.env)
           forbidden='ghcr\.io/projectbluefin/(common|base)|ghcr\.io/ublue-os/brew|projectbluefin/common|ublue-os/brew|Lumaeris/homebrew-arch|dnf5|rpm-ostree'
-          # Comments may name the layers we deliberately avoid; active lines
-          # are what ship.
           if awk '{ line=$0; sub(/#.*$/, "", line); if (line ~ /'"${forbidden}"'/) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${sources[@]}"; then
             :
           else
@@ -194,8 +181,6 @@ jobs:
           fi
           grep -q '^\[gems\]' build/00-setup.sh
           grep -q 'quinn.tarxz.zip/gems/arch' build/00-setup.sh
-          # Builder stages may use base-devel/makepkg/dkms/gcc; the final stage
-          # (from the last `FROM ... AS system` onwards) must not install them.
           final_stage="$(awk '/^FROM[[:space:]]+.*AS[[:space:]]+system/{found=1} found' Containerfile)"
           if grep -nE '^(RUN|.*pacman -S).*(base-devel|makepkg|yay|dkms|gcc)' <<<"${final_stage}"; then
             echo "::error::Build-only tool referenced in the final image stage"

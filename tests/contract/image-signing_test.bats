@@ -16,10 +16,12 @@ grep_code() {
 }
 
 @test "image-signing: the builder signs each pushed digest with cosign keyless OIDC" {
-    grep -Fq 'cosign sign --yes' "${WORKFLOWS}/build-variant.yml"
+    grep -Fq 'projectbluefin/actions/bootc-build/sign-and-publish@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${WORKFLOWS}/build-variant.yml"
+    grep -Fq 'signing-mode: keyless' "${WORKFLOWS}/build-variant.yml"
+    grep -Fq 'image-signed' "${WORKFLOWS}/build-variant.yml"
+    grep -Fq 'cosign verify' "${WORKFLOWS}/build-variant.yml"
     grep -Fq 'sign_image: true' "${WORKFLOWS}/build-image.yml"
     grep -Fq 'id-token: write' "${WORKFLOWS}/build-variant.yml"
-    grep -Fq 'COSIGN_EXPERIMENTAL: "1"' "${WORKFLOWS}/build-variant.yml"
 }
 
 @test "image-signing: every cosign verify pins the GitHub OIDC issuer and workflow identity" {
