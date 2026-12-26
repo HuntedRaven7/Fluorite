@@ -132,6 +132,7 @@ EOF
 	local bin="${BATS_TEST_TMPDIR}/bin"
 	make_stubs "${bin}"
 	local out="${BATS_TEST_TMPDIR}/gh_output"
+	local gh_output="${BATS_TEST_TMPDIR}/manifest_stdout"
 	: >"${out}"
 
 	local work="${BATS_TEST_TMPDIR}/work"

@@ -62,13 +62,13 @@ setup() {
 @test "release workflows: the signature identity is scoped to this repository" {
 	# A signature's identity is the signing workflow's URL. Matching the owner and
 	# then any repository (`[^/]+`) accepts a signature minted by any repo in the
-	# org, so the identity must name this repository. github.repository keeps that
-	# true in a fork without hardcoding the owner.
-	run grep -rlE 'https://github\.com/\$\{(github\.repository|GITHUB_REPOSITORY)\}/\.github/workflows/' \
-		"${REPO_ROOT}/.github/workflows/"
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"execute-release.yml"* ]]
-	[[ "$output" == *"promote-main-to-stable.yml"* ]]
+	# org, so the identity must name this repository. GITHUB_REPOSITORY keeps that
+	# true in a fork without hardcoding the owner. Fixed-string matching avoids
+	# ERE interpretations of the literal backslashes in cosign's regexp.
+	local restricted='https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/'
+	grep -Fq -- "--certificate-identity-regexp \"^${restricted}\"" "${WORKFLOW}"
+	grep -Fq -- "--certificate-identity-regexp \"^${restricted}\"" \
+		"${REPO_ROOT}/.github/workflows/promote-main-to-stable.yml"
 
 	# The org-wide form is the regression this guards.
 	! grep -rqF 'github.repository_owner }}/[^/]+/\.github' "${REPO_ROOT}/.github/workflows/"

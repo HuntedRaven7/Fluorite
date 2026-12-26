@@ -89,7 +89,7 @@ teardown() {
 
     run env PREFIX="${WORKDIR}/prefix" bash "${WORKDIR}/install.sh" "${WORKDIR}/src"
     [ "$status" -eq 0 ]
-    [ -x "${WORKDIR}/prefix/bin/ujust" ]
+    grep -Fq "install -m 0755 ${WORKDIR}/src/ujust ${WORKDIR}/prefix/bin/ujust" "${CALL_LOG}"
     grep -Fq "${WORKDIR}/prefix/share/fluorite/justfile" "${CALL_LOG}"
     grep -Fq "${WORKDIR}/prefix/share/fluorite/custom/ujust/server.just" "${CALL_LOG}"
     grep -Fq "${WORKDIR}/prefix/share/fluorite/custom/ujust/system.just" "${CALL_LOG}"

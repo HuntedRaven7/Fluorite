@@ -78,7 +78,7 @@ if [[ "${1}" == "run" && "${2}" == "download" ]]; then
   done
   [[ "${artifact}" == sbom-* ]] || { echo "unexpected artifact: ${artifact}" >&2; exit 2; }
   variant="${artifact#sbom-}"
-  if [[ "${STUB_BEHAVIOR}" == "a-missing" ]]; then
+  if [[ "${STUB_BEHAVIOR:-}" == "a-missing" ]]; then
     echo "artifact \"${artifact}\" for run ${run_id} not found" >&2
     exit 2
   fi
