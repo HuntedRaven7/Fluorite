@@ -132,14 +132,15 @@ for path in \
 done
 for base in "${CLEAN_ROOT}/etc" "${CLEAN_ROOT}/root"; do
 	if [[ -d "${base}" ]]; then
-		find "${base}" -type f \
-			-not -path "${CLEAN_ROOT}/etc/pacman.d/*" \
+		# GNU find's -delete implies -depth, which makes -prune ineffective;
+		# filter with -print0 and remove explicitly instead.
+		while IFS= read -r -d '' secret; do
+			rm -f -- "${secret}"
+		done < <(find "${base}" -type f \
 			\( -name '*.key' -o -name '*.p12' -o -name '*.pfx' \
 			   -o -name 'id_rsa' -o -name 'id_ed25519' \
-			   -o -name 'ci-secret*' -o -name 'mok.key' \) -print0 |
-			while IFS= read -r -d '' secret; do
-				rm -f -- "${secret}"
-			done
+			   -o -name 'ci-secret*' -o -name 'mok.key' \) \
+			-not -path "${CLEAN_ROOT}/etc/pacman.d/*" -print0)
 	fi
 done
 
