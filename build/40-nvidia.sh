@@ -180,7 +180,8 @@ nvidia_build_modules() {
 	nvidia_log "building DKMS modules ${dkms_name}/${dkms_ver} for ${KVER}"
 	dkms build -m "$dkms_name" -v "$dkms_ver" -k "$KVER"
 
-	local src_dir="/var/lib/dkms/${dkms_name}/${dkms_ver}/${KVER}/$(uname -m)/module"
+	local src_dir
+	src_dir="/var/lib/dkms/${dkms_name}/${dkms_ver}/${KVER}/$(uname -m)/module"
 	[[ -d "$src_dir" ]] || nvidia_die "DKMS build output not found at ${src_dir}"
 
 	local -a built=()

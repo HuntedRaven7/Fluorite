@@ -40,6 +40,8 @@ E2E_REQUIRE_GPU="0"
 E2E_UPDATER="auto"
 DRY_RUN="0"
 QEMU_EXTRA_ARGS=()
+# Consumed by sourced lib/guest scripts; export so shellcheck sees external use.
+export ROOTFS BOOT_TIMEOUT REBOOT_TIMEOUT E2E_SSH_PORT BIB_IMAGE E2E_REQUIRE_GPU E2E_UPDATER
 POSITIONAL=()
 
 usage() {

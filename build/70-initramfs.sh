@@ -46,10 +46,8 @@ install -d "$(dirname "${DRACUT_CONF}")"
     fi
 } > "${DRACUT_CONF}"
 
-for mod in bootc; do
-    compgen -G "/usr/lib/dracut/modules.d/*${mod}*" >/dev/null \
-        || die "required dracut module '${mod}' is not installed"
-done
+compgen -G '/usr/lib/dracut/modules.d/*bootc*' >/dev/null \
+    || die "required dracut module 'bootc' is not installed"
 if [[ "${VARIANT}" == server* ]]; then
     compgen -G '/usr/lib/dracut/modules.d/*zfs*' >/dev/null \
         || die "required dracut module 'zfs' is not installed (needs zfs-utils)"

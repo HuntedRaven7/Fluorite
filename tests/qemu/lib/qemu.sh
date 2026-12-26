@@ -81,7 +81,7 @@ qemu_start() {
         -display none
         -serial "file:${SERIAL_LOG}"
         -device virtio-vga
-        -device virtio-net-pci,netdev=net0
+        -device "virtio-net-pci,netdev=net0"
         -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22"
         -drive "if=pflash,format=raw,readonly=on,file=${ovmf_code}"
         -drive "if=pflash,format=raw,file=${OVMF_VARS}"

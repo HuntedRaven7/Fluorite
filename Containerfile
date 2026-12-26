@@ -174,14 +174,12 @@ pin_value() {
 
 case "${VARIANT}" in
     server-*)
-        kver="$(pin_value linux-lts)"
         pacman -Sy --noconfirm
         pacman -S --needed --noconfirm "linux-lts-headers=$(pin_value linux-lts-headers)"
         ;;
-    *)
-        kver="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n1)"
-        ;;
+    *) ;;
 esac
+kver="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n1)"
 [[ -n "${kver}" && -d "/usr/lib/modules/${kver}/build" ]] || { echo "ERROR: kernel headers for ${kver} not found" >&2; exit 1; }
 
 pacman -S --needed --noconfirm base-devel dkms "nvidia-open-dkms=$(pin_value nvidia-open-dkms)"
