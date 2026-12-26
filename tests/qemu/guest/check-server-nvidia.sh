@@ -19,7 +19,7 @@ e2e_check "modinfo -F vermagic nvidia matches running kernel (${kver})" bash -c 
     echo "running: ${running}; vermagic: ${vermagic}"
     [[ "${running}" == "${vermagic}" ]]
 ' _ "${kver}"
-# shellcheck enable=SC2016
+# shellcheck disable=SC2016
 e2e_check "nvidia-ctk cdi generate succeeds" bash -c '
     timeout 180 nvidia-ctk cdi generate --output /etc/cdi/nvidia.yaml
     [[ -s /etc/cdi/nvidia.yaml ]]

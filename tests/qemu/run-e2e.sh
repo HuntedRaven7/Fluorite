@@ -18,6 +18,7 @@ source "${HARNESS_DIR}/lib/checks.sh"
 
 VARIANTS=(server server-nvidia workstation workstation-nvidia)
 # shellcheck source=tests/qemu/config/variants.env
+# shellcheck disable=SC1091
 source "${HARNESS_DIR}/config/variants.env"
 
 IMAGE_INPUT=""

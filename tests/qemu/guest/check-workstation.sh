@@ -13,7 +13,7 @@ e2e_check "Ly display manager service is active" bash -c '
     systemctl --no-legend --all list-units --type=service | awk '\''$1 ~ /^ly(@tty2)?\.service$/ && $3 == "active" { found=1 } END { exit !found }'\''
     pgrep -x ly >/dev/null
 '
-# shellcheck enable=SC2016
+# shellcheck disable=SC2016
 e2e_check "Ly is configured for tty2" bash -c '
     systemctl cat ly.service ly@tty2.service 2>/dev/null | grep -q "tty2"
 '
@@ -54,7 +54,7 @@ e2e_check "test user can start an Umbriel + Quickshell session" bash -c '
         LIBGL_ALWAYS_SOFTWARE=1 \
         bash /tmp/fluorite-e2e/session-smoke.sh "${username}"
 '
-# shellcheck enable=SC2016
+# shellcheck disable=SC2016
 e2e_check "xdg-desktop-portal-umbriel is installed" bash -c '
     pacman -Q xdg-desktop-portal-umbriel >/dev/null
     command -v xdg-desktop-portal-umbriel >/dev/null || [[ -x /usr/libexec/xdg-desktop-portal-umbriel ]]
@@ -82,7 +82,7 @@ e2e_check "brew --version works after first-boot unpack" bash -c '
     e2e_wait_for || { echo "brew did not appear after first-boot unpack" >&2; exit 1; }
     brew --version || /home/linuxbrew/.linuxbrew/bin/brew --version
 '
-# shellcheck enable=SC2016
+# shellcheck disable=SC2016
 e2e_check "ujust install-default-apps succeeds" bash -c '
     timeout 600 ujust install-default-apps
 '

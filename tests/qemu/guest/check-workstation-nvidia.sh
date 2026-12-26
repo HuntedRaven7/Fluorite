@@ -18,7 +18,7 @@ e2e_check "modinfo -F vermagic nvidia matches running kernel (${kver})" bash -c 
     echo "running: ${running}; vermagic: ${vermagic}"
     [[ "${running}" == "${vermagic}" ]]
 ' _ "${kver}"
-# shellcheck enable=SC2016
+# shellcheck disable=SC2016
 e2e_best_effort "nvidia-smi reports a GPU" bash -c '
     timeout 60 nvidia-smi
 '

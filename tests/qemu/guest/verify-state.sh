@@ -20,7 +20,7 @@ e2e_check "machine-id is unchanged and valid" bash -c '
     id=$(cat /etc/machine-id 2>/dev/null || true)
     [[ "${id}" =~ ^[0-9a-f]{32}$ && "${id}" == "${expected}" ]]
 ' _ "${expected_id}"
-# shellcheck enable=SC2016
+# shellcheck disable=SC2016
 e2e_check "pacman -Q still matches build/pins*.env" pins_match "${pins_file}" "${required_file}"
 e2e_check "bootc status reports a booted deployment" bash -c '
     bootc status --json >/tmp/fluorite-e2e/bootc-status.json

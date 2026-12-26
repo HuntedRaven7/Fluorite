@@ -26,20 +26,20 @@
     },
     {
       "customType": "regex",
-      "description": "Track Gems Arch [gems] package pins against HuntedRaven7/Gems sources.env (bootc, bootupd, uupd, geode, lima, voxtype, homebrew, brew-proxy)",
-      "managerFilePatterns": ["/^build/pins(\\.|-.*)\\.env$/"],
+      "description": "Track Gems Arch [gems] package pins in build/pins-gems.env against HuntedRaven7/Gems sources.env",
+      "managerFilePatterns": ["/^build/pins-gems\\.env$/"],
       "matchStrings": [
-        "^(?<depName>bootc|bootupd|uupd|geode|lima|voxtype|homebrew|brew-proxy)=(?<currentValue>[0-9][^\\s#]*)\\s*$"
+        "^(?<depName>[a-z0-9-]+)=(?<currentValue>[0-9][^\\s#]*)\\s*$"
       ],
       "datasourceTemplate": "custom.gems-sources",
       "versioningTemplate": "loose"
     },
     {
       "customType": "regex",
-      "description": "Track Arch core/extra package pins in build/pins.env and build/pins-*.env via Repology",
-      "managerFilePatterns": ["/^build/pins(\\.|-.*)\\.env$/"],
+      "description": "Track Arch core/extra package pins in build/pins.env and area pins-*.env via Repology (RE2-compatible, no lookahead)",
+      "managerFilePatterns": ["/^build/pins\\.env$/", "/^build/pins-(kernel|nvidia|runtime|server|workstation)\\.env$/"],
       "matchStrings": [
-        "^(?<depName>(?!bootc$|bootupd$|uupd$|geode$|lima$|voxtype$|homebrew$|brew-proxy$)[a-z0-9][a-z0-9_.+-]*)=(?<currentValue>[0-9][^\\s#]*)\\s*$"
+        "^(?<depName>[a-z0-9][a-z0-9_.+-]*)=(?<currentValue>[0-9][^\\s#]*)\\s*$"
       ],
       "datasourceTemplate": "repology",
       "packageNameTemplate": "archlinux/{{depName}}",
