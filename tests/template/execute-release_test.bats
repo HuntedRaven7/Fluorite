@@ -18,7 +18,7 @@ WORKFLOW="${SCRIPT_DIR}/../../.github/workflows/execute-release.yml"
 
 setup() {
 	local line
-	line=$(grep -F '=~ ' "${WORKFLOW}")
+	line=$(grep -F 'COMMIT_MESSAGE" =~ ' "${WORKFLOW}")
 
 	# Strip the shell wrapper, leaving the pattern itself.
 	PATTERN="${line#*=~ }"
@@ -64,7 +64,7 @@ setup() {
 	# then any repository (`[^/]+`) accepts a signature minted by any repo in the
 	# org, so the identity must name this repository. github.repository keeps that
 	# true in a fork without hardcoding the owner.
-	run grep -rlF 'https://github\.com/${{ github.repository }}/\.github/workflows/' \
+	run grep -rlE 'https://github\.com/\$\{(github\.repository|GITHUB_REPOSITORY)\}/\.github/workflows/' \
 		"${REPO_ROOT}/.github/workflows/"
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"execute-release.yml"* ]]
@@ -89,5 +89,4 @@ setup() {
 	grep -Fq 'Promoted ${variant}:stable -> ${digest}' "${WORKFLOW}"
 	! grep -Fq 'just build' "${WORKFLOW}"
 	grep -Fq 'uses: ./.github/workflows/release-from-build.yml' "${WORKFLOW}"
-}
 }

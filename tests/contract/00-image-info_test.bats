@@ -21,7 +21,7 @@ setup() {
         "${SANDBOX}/var/cache" "${SANDBOX}/boot"
     printf 'Fluorite base os-release\n' >"${OS_RELEASE}"
     printf 'stale cache\n' >"${SANDBOX}/usr/lib/sysimage/cache/pacman/pkg/stale.pkg"
-    printf 'root\n' >"${SANDBOX}/etc/sudoers"
+    printf 'root ALL=(ALL:ALL) ALL\n' >"${SANDBOX}/etc/sudoers"
 
     export FINALIZE_ROOT="${SANDBOX}"
     unset VARIANT

@@ -40,6 +40,7 @@ extract_run_block() {
 # when STUB_BEHAVIOR=a-missing.
 make_gh_stub() {
 	local dir="$1"
+	mkdir -p "${dir}"
 	cat >"${dir}/gh" <<'EOF'
 #!/bin/bash
 if [[ "${1}" == "run" && "${2}" == "list" ]]; then
@@ -107,6 +108,7 @@ EOF
 
 make_skopeo_stub() {
 	local dir="$1"
+	mkdir -p "${dir}"
 	cat >"${dir}/skopeo" <<'EOF'
 #!/bin/bash
 printf '%s\n' "${STUB_PROMOTED_DIGEST}"

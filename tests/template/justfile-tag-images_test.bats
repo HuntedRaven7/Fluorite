@@ -64,8 +64,8 @@ podman_calls() {
 @test "tag-images: resolves the image id from the localhost-qualified default tag" {
 	run_tag_images server stable "stable-testing stable-testing.20261226"
 	[ "$status" -eq 0 ]
-	podman_calls | grep -Fxq 'inspect localhost/server:stable-testing'
-	podman_calls | grep -Fxq 'untag localhost/server:stable-testing'
+	podman_calls | grep -Fxq 'inspect localhost/server:stable'
+	podman_calls | grep -Fxq 'untag localhost/server:stable'
 }
 
 @test "tag-images: applies every tag with the localhost/ prefix" {

@@ -131,7 +131,9 @@ run_packages() {
     [ "$status" -eq 0 ]
 
     [ -s "${SANDBOX}/usr/lib/fluorite/pins.env" ]
-    sort -c "${SANDBOX}/usr/lib/fluorite/pins.env"
+    # Keys are sorted before `pkg=ver` is appended; `=` collides with prefix
+    # keys in full-line sort order, so validate the key column only.
+    cut -d= -f1 "${SANDBOX}/usr/lib/fluorite/pins.env" | sort -c
     grep -q '^bootc=1.17.6-1$' "${SANDBOX}/usr/lib/fluorite/pins.env"
     grep -q '^IgnorePkg = ' "${SANDBOX}/etc/pacman.conf"
     grep -q '\bbootc\b' "${SANDBOX}/etc/pacman.conf"

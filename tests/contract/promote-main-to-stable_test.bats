@@ -43,10 +43,17 @@ repeat64() {
 ref="${@: -1}"
 name="${ref##*/}"
 name="${name%%:*}"
+letter="0"
+case "${name}" in
+	server) letter="a" ;;
+	server-nvidia) letter="b" ;;
+	workstation) letter="c" ;;
+	workstation-nvidia) letter="d" ;;
+esac
 if [[ "${STUB_BAD_VARIANT:-}" == "${name}" ]]; then
 	printf 'sha256:%s\n' "$(repeat64 0)"
 else
-	printf 'sha256:%s\n' "$(repeat64 "${name:0:1}")"
+	printf 'sha256:%s\n' "$(repeat64 "${letter}")"
 fi
 EOF
 	cat >"${bin}/cosign" <<'EOF'
@@ -73,7 +80,13 @@ case "${1} ${2}" in
       echo '  "variants": {'
       i=0
       for v in server server-nvidia workstation workstation-nvidia; do
-        d="sha256:$(printf "${v:0:1}%.0s" {1..64})"
+        case "${v}" in
+          server) letter="a" ;;
+          server-nvidia) letter="b" ;;
+          workstation) letter="c" ;;
+          workstation-nvidia) letter="d" ;;
+        esac
+        d="sha256:$(printf "${letter}%.0s" {1..64})"
         comma=","
         (( i == 3 )) && comma=""
         printf '    "%s": "%s"%s\n' "${v}" "${d}" "${comma}"
@@ -83,7 +96,13 @@ case "${1} ${2}" in
       echo '}'
     } > "${dir}/digests.json"
     for v in server server-nvidia workstation workstation-nvidia; do
-      printf 'sha256:%s\n' "$(printf "${v:0:1}%.0s" {1..64})" > "${dir}/${v}.digest"
+      case "${v}" in
+        server) letter="a" ;;
+        server-nvidia) letter="b" ;;
+        workstation) letter="c" ;;
+        workstation-nvidia) letter="d" ;;
+      esac
+      printf 'sha256:%s\n' "$(printf "${letter}%.0s" {1..64})" > "${dir}/${v}.digest"
     done
     ;;
   *) echo "unexpected gh call: $*" >&2; exit 99 ;;

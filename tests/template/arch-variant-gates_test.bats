@@ -25,7 +25,7 @@ CONTAINERFILE="${REPO_ROOT}/Containerfile"
 }
 
 @test "variant gates: no Common or Brew OCI layers in active Containerfile lines" {
-    run bash -c "grep -nE 'COPY --from=ghcr\.io/(projectbluefin|ublue-os)|projectbluefin/common|ublue-os/brew' '${CONTAINERFILE}' | grep -vE ':[0-9]+:[[:space:]]*#'"
+    run bash -c "grep -nE 'COPY --from=ghcr\.io/(projectbluefin|ublue-os)|projectbluefin/common|ublue-os/brew' '${CONTAINERFILE}' | grep -vE '^[0-9]+:[[:space:]]*#'"
     [ "$status" -ne 0 ]
     grep -Fq 'ENABLE_RECHUNKING' "${CONTAINERFILE}"
 }

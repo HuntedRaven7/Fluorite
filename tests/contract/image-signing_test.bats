@@ -16,7 +16,7 @@ grep_code() {
 }
 
 @test "image-signing: the builder signs each pushed digest with cosign keyless OIDC" {
-    grep -Fq 'projectbluefin/actions/bootc-build/sign-and-publish@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${WORKFLOWS}/build-variant.yml"
+    grep -Eq 'projectbluefin/actions/bootc-build/sign-and-publish@[0-9a-f]{40} # v1' "${WORKFLOWS}/build-variant.yml"
     grep -Fq 'signing-mode: keyless' "${WORKFLOWS}/build-variant.yml"
     grep -Fq 'image-signed' "${WORKFLOWS}/build-variant.yml"
     grep -Fq 'cosign verify' "${WORKFLOWS}/build-variant.yml"

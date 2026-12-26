@@ -52,9 +52,11 @@ assert_same_name() {
 }
 
 @test "identity: os-release branding uses Fluorite and Arch" {
-    grep -q '^ID=fluorite$' "${REPO_ROOT}/build/80-finalize.sh"
-    grep -q '^ID_LIKE=arch$' "${REPO_ROOT}/build/80-finalize.sh"
-    grep -Fq 'NAME="Fluorite"' "${REPO_ROOT}/build/80-finalize.sh"
+    # 80-finalize.sh writes the branding block dynamically from its template;
+    # 00-image-info_test.bats executes it with FINALIZE_ROOT to verify the result.
+    grep -Fq "'ID=fluorite'" "${REPO_ROOT}/build/80-finalize.sh"
+    grep -Fq "'ID_LIKE=arch'" "${REPO_ROOT}/build/80-finalize.sh"
+    grep -Fq "'NAME=\"Fluorite\"'" "${REPO_ROOT}/build/80-finalize.sh"
 }
 
 @test "identity: clean.yml derives its package names from the four variants" {
@@ -65,7 +67,8 @@ assert_same_name() {
 
 @test "identity: no finpilot or Bluefin OCI layer identity remains in active workflow lines" {
     # projectbluefin/actions is distribution-agnostic tooling and stays; only
-    # Bluefin image layers and the old finpilot name are forbidden.
-    run bash -c "grep -rnE 'finpilot|projectbluefin/(common|base|finpilot)|ublue-os/(brew|packages)' '${REPO_ROOT}/.github/workflows' | grep -vE ':[0-9]+:[[:space:]]*#'"
+    # Bluefin image layers, the old finpilot name, and forbidden-pattern
+    # definitions in our own gates are excluded from this assertion.
+    run bash -c "grep -rnE 'uses:.*(projectbluefin/(common|finpilot)|ublue-os/(brew|packages))|ghcr\.io/projectbluefin/|IMAGE_NAME=\"finpilot\"|finpilot_build' '${REPO_ROOT}/.github/workflows' | grep -vE ':[0-9]+:[[:space:]]*#'"
     [ "$status" -ne 0 ]
 }

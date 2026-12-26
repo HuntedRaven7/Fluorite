@@ -35,7 +35,7 @@ PKGBUILD="${REPO_ROOT}/packaging/linux-rc/PKGBUILD"
 }
 
 @test "kernel: ZFS module is required only on server variants" {
-    grep -q 'if \[\[ "\${VARIANT}" == server\* \]\]' "${KERNEL}"
+    grep -q 'server|server-nvidia)' "${KERNEL}"
     grep -q 'zfs kernel module not found' "${KERNEL}"
     grep -q 'add_dracutmodules+=" zfs "' "${INITRAMFS}"
 }

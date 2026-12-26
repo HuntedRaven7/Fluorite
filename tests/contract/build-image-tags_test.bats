@@ -39,12 +39,22 @@ setup() {
 	grep -q 'EXPECTED' "${WORKFLOW}" || grep -q 'cosign verify' "${VERIFY_SCRIPT}"
 }
 
+hex_for() {
+	case "$1" in
+		server) printf 'a' ;;
+		server-nvidia) printf 'b' ;;
+		workstation) printf 'c' ;;
+		workstation-nvidia) printf 'd' ;;
+		*) return 1 ;;
+	esac
+}
+
 make_stubs() {
 	local bin="$1"
 	mkdir -p "${bin}"
 	cat >"${bin}/skopeo" <<'EOF'
 #!/usr/bin/env bash
-# Reports a digest determined by the variant in the image reference.
+# Reports a hex digest determined by the variant in the image reference.
 repeat64() {
 	local ch="$1" out="" i
 	for ((i = 0; i < 64; i++)); do out+="${ch}"; done
@@ -53,10 +63,17 @@ repeat64() {
 ref="${@: -1}"
 name="${ref##*/}"
 name="${name%%:*}"
+letter="0"
+case "${name}" in
+	server) letter="a" ;;
+	server-nvidia) letter="b" ;;
+	workstation) letter="c" ;;
+	workstation-nvidia) letter="d" ;;
+esac
 if [[ "${STUB_BAD_VARIANT:-}" == "${name}" ]]; then
 	printf 'sha256:%s\n' "$(repeat64 0)"
 else
-	printf 'sha256:%s\n' "$(repeat64 "${name:0:1}")"
+	printf 'sha256:%s\n' "$(repeat64 "${letter}")"
 fi
 EOF
 	cat >"${bin}/cosign" <<'EOF'
@@ -100,15 +117,14 @@ EOF
 }
 
 @test "build-image-tags: the builder uses just build and gates on lint, pins and E2E" {
-	grep -Fq 'just build "${VARIANT}" "${STREAM}"' "${VARIANT_WORKFLOW}"
+	grep -Fq 'just)" build "${VARIANT}" "${STREAM}"' "${VARIANT_WORKFLOW}"
 	grep -Fq 'bootc container lint --fatal-warnings' "${VARIANT_WORKFLOW}"
 	grep -Fq 'build/pins.env build/pins-*.env' "${VARIANT_WORKFLOW}"
 	grep -Fq 'tests/qemu/run-e2e.sh' "${VARIANT_WORKFLOW}"
 	grep -Fq 'test -x tests/qemu/run-e2e.sh' "${VARIANT_WORKFLOW}"
-	grep -Fq 'projectbluefin/actions/bootc-build/generate-tags@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
-	grep -Fq 'projectbluefin/actions/bootc-build/push-image@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
-	grep -Fq 'projectbluefin/actions/bootc-build/sign-and-publish@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
-	grep -Fq 'projectbluefin/actions/bootc-build/chunka@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${VARIANT_WORKFLOW}"
+	for action in generate-tags push-image sign-and-publish chunka; do
+		grep -Eq "projectbluefin/actions/bootc-build/${action}@[0-9a-f]{40} # v1" "${VARIANT_WORKFLOW}"
+	done
 	grep -Fq 'ENABLE_RECHUNKING' "${VARIANT_WORKFLOW}"
 }
 
@@ -119,14 +135,14 @@ EOF
 	: >"${out}"
 
 	local work="${BATS_TEST_TMPDIR}/work"
-	mkdir -p "${work}/dist" "${work}/sbom-current"
+	mkdir -p "${work}/release-digests" "${work}/sbom-current"
 	for variant in "${VARIANTS[@]}"; do
 		fill=""
-		for ((i = 0; i < 64; i++)); do fill+="${variant:0:1}"; done
-		printf 'sha256:%s\n' "${fill}" >"${work}/dist/${variant}.digest"
-		printf '%s\n' "${fill}" >"${work}/dist/${variant}.sha256"
+		for ((i = 0; i < 64; i++)); do fill+="$(hex_for "${variant}")"; done
+		printf 'sha256:%s\n' "${fill}" >"${work}/release-digests/${variant}.digest"
+		printf '%s\n' "${fill}" >"${work}/release-digests/${variant}.sha256"
 		printf 'ghcr.io/huntedraven7/%s:stable-testing@sha256:%s\n' \
-			"${variant}" "${fill}" >"${work}/dist/${variant}.ref"
+			"${variant}" "${fill}" >"${work}/release-digests/${variant}.ref"
 	done
 
 	(cd "${work}" && env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${out}" \
@@ -134,7 +150,7 @@ EOF
 		REGISTRY="ghcr.io/HuntedRaven7" \
 		bash "${VERIFY_SCRIPT}")
 	expected="sha256:"
-	for ((i = 0; i < 64; i++)); do expected+="s"; done
+	for ((i = 0; i < 64; i++)); do expected+="a"; done
 	[ "$(sed -n 's/^digest=//p' "${out}")" = "${expected}" ]
 	[ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["variants"]))' "${work}/release-digests/digests.json")" -eq 4 ]
 }
@@ -144,14 +160,14 @@ EOF
 	make_stubs "${bin}"
 	local out="${BATS_TEST_TMPDIR}/gh_output"
 	local work="${BATS_TEST_TMPDIR}/work-drift"
-	mkdir -p "${work}/dist" "${work}/sbom-current"
+	mkdir -p "${work}/release-digests" "${work}/sbom-current"
 	for variant in "${VARIANTS[@]}"; do
 		fill=""
-		for ((i = 0; i < 64; i++)); do fill+="${variant:0:1}"; done
-		printf 'sha256:%s\n' "${fill}" >"${work}/dist/${variant}.digest"
-		printf '%s\n' "${fill}" >"${work}/dist/${variant}.sha256"
+		for ((i = 0; i < 64; i++)); do fill+="$(hex_for "${variant}")"; done
+		printf 'sha256:%s\n' "${fill}" >"${work}/release-digests/${variant}.digest"
+		printf '%s\n' "${fill}" >"${work}/release-digests/${variant}.sha256"
 		printf 'ghcr.io/huntedraven7/%s:stable-testing@sha256:%s\n' \
-			"${variant}" "${fill}" >"${work}/dist/${variant}.ref"
+			"${variant}" "${fill}" >"${work}/release-digests/${variant}.ref"
 	done
 
 	: >"${out}"

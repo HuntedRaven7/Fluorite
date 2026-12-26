@@ -121,6 +121,17 @@ run_gate() {
 }
 
 @test "repository gate: no Common or Brew OCI layer or Fedora tooling in active build files" {
-    run bash -c "grep -rnE 'ghcr\.io/projectbluefin|ghcr\.io/ublue-os/brew|Lumaeris/homebrew-arch|dnf5|rpm-ostree' '${SCRIPT_DIR}/../../build' '${SCRIPT_DIR}/../../Containerfile' | grep -vE ':[0-9]+:[[:space:]]*#'"
+    # Legacy Fedora examples in build/ are inactive; only the Containerfile and
+    # the phase scripts it executes (plus pins) shape the shipped image.
+    local root="${SCRIPT_DIR}/../.."
+    local active=("${root}/Containerfile" "${root}"/build/{00-setup,10-packages,20-kernel,30-runtime,40-nvidia,50-workstation,60-server,70-initramfs,80-finalize,90-cleanup}.sh "${root}"/build/pins*.env)
+    run awk '
+        { line=$0; sub(/#.*$/, "", line)
+          if (line ~ /ghcr\.io\/projectbluefin|ghcr\.io\/ublue-os\/brew|Lumaeris\/homebrew-arch|dnf5|rpm-ostree/) {
+            print FILENAME ":" FNR ":" line; bad=1
+          }
+        }
+        END { exit bad }
+    ' "${active[@]}"
     [ "$status" -ne 0 ]
 }

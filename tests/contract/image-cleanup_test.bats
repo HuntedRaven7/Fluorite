@@ -23,7 +23,7 @@ excluded_tags() {
 }
 
 @test "image cleanup: delegates to the pinned ghcr-cleanup action for all four variants" {
-    grep -Fq 'projectbluefin/actions/bootc-build/ghcr-cleanup@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1' "${CLEAN_WORKFLOW}"
+    grep -Eq 'projectbluefin/actions/bootc-build/ghcr-cleanup@[0-9a-f]{40} # v1' "${CLEAN_WORKFLOW}"
     local line
     line="$(grep -F 'packages:' "${CLEAN_WORKFLOW}")"
     for variant in server server-nvidia workstation workstation-nvidia; do
@@ -32,4 +32,10 @@ excluded_tags() {
     grep -Fq 'older-than: 90 days' "${CLEAN_WORKFLOW}"
     grep -Fq 'keep-n-tagged: 7' "${CLEAN_WORKFLOW}"
     grep -Fq 'keep-n-untagged: 7' "${CLEAN_WORKFLOW}"
+}
+
+@test "image cleanup: all projectbluefin/actions references share one pinned digest" {
+    run bash -c "grep -rhoE 'projectbluefin/actions[^[:space:]]*@[0-9a-f]{40}' '${REPO_ROOT}/.github/workflows' | sed -E 's/.*@//' | sort -u"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "${output}" | grep -Ec '^[0-9a-f]{40}$')" -eq 1 ]
 }

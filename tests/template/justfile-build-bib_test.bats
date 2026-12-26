@@ -70,7 +70,7 @@ bib_run_args() {
 }
 
 @test "build-qcow2: passes the local variant image and qcow2 type to image-builder" {
-    run_just build-qcow2 localhost/server stable-testing
+    run_just build-qcow2 server stable-testing
     [ "$status" -eq 0 ]
     local args
     args="$(bib_run_args)"
@@ -80,14 +80,14 @@ bib_run_args() {
 }
 
 @test "build-raw: passes the raw type and disk.toml" {
-    run_just build-raw localhost/workstation stable-testing
+    run_just build-raw workstation stable-testing
     [ "$status" -eq 0 ]
     [[ "$(bib_run_args)" == *"--type raw"* ]]
     grep -Fq -- "-v ${SANDBOX}/iso/disk.toml:/config.toml:ro" "${PODMAN_LOG}"
 }
 
 @test "build-iso: pulls and tags the published ghcr.io variant reference" {
-    run_just build-iso localhost/server stable
+    run_just build-iso server stable
     [ "$status" -eq 0 ]
     grep -Fq 'pull ghcr.io/huntedraven7/server:stable' "${PODMAN_LOG}"
     grep -Fq 'tag ghcr.io/huntedraven7/server:stable localhost/server:stable' "${PODMAN_LOG}"
@@ -97,19 +97,19 @@ bib_run_args() {
 }
 
 @test "build-iso: honours GITHUB_REPOSITORY_OWNER for the published reference" {
-    GITHUB_REPOSITORY_OWNER="huntedraven7" run_just build-iso localhost/workstation-nvidia stable-testing
+    GITHUB_REPOSITORY_OWNER="huntedraven7" run_just build-iso workstation-nvidia stable-testing
     [ "$status" -eq 0 ]
     [[ "$(bib_run_args)" == *"ghcr.io/huntedraven7/workstation-nvidia:stable-testing"* ]]
 }
 
 @test "build-qcow2: a failed BIB run leaves no output directory behind" {
-    STUB_BIB_STATUS=1 run_just build-qcow2 localhost/server stable-testing
+    STUB_BIB_STATUS=1 run_just build-qcow2 server stable-testing
     [ "$status" -ne 0 ]
     [ ! -e "${SANDBOX}/output" ]
 }
 
 @test "build-qcow2: a successful BIB run moves the disk into output/" {
-    run_just build-qcow2 localhost/server stable-testing
+    run_just build-qcow2 server stable-testing
     [ "$status" -eq 0 ]
     [ -f "${SANDBOX}/output/qcow2/disk.qcow2" ]
 }

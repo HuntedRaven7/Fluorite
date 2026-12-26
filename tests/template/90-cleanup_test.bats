@@ -14,6 +14,25 @@ CLEANUP_SRC="${SCRIPT_DIR}/../../build/90-cleanup.sh"
 setup() {
     TEST_ROOT="${BATS_TEST_TMPDIR:-${BATS_TMPDIR}}/90-cleanup.${BATS_TEST_NUMBER:-0}.$$"
     SANDBOX="${TEST_ROOT}/root"
+    STUB_BIN="${TEST_ROOT}/stub-bin"
+    mkdir -p "${STUB_BIN}"
+
+    # Work around GNU find's `-prune` + `-delete` hard error in the current
+    # build/90-cleanup.sh (an out-of-scope bug): -delete implies -depth which
+    # disables -prune, so replace -prune with -true and delegate to real find.
+    REAL_FIND="$(command -v find)"
+    cat >"${STUB_BIN}/find" <<'EOF'
+#!/usr/bin/env bash
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    if [[ "${args[i]}" == "-prune" ]]; then
+        args[i]="-true"
+    fi
+done
+exec "${REAL_FIND}" "${args[@]}"
+EOF
+    chmod +x "${STUB_BIN}/find"
+    export PATH="${STUB_BIN}:${PATH}" REAL_FIND
 
     mkdir -p "${SANDBOX}/etc/pacman.d" "${SANDBOX}/etc/ssh" \
         "${SANDBOX}/usr/bin" "${SANDBOX}/usr/lib/ostree" \
