@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fluorite's Arch port of ublue-os/packages' ujust wrapper: point just at the
+# image's system justfile and forward all arguments unchanged.
+export JUST_JUSTFILE=/usr/share/fluorite/justfile
+exec /usr/bin/just "$@"
