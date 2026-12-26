@@ -152,7 +152,7 @@ setup() {
 	local gh_output="${BATS_TEST_TMPDIR}/gh_output"
 	: >"${gh_output}"
 	env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${gh_output}" \
-		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+		REPOSITORY="HuntedRaven7/Fluorite" \
 		BUILD_WORKFLOW=build-image.yml BUILD_BRANCH=main \
 		IMAGE="ghcr.io/huntedraven7" STREAM_NAME=stable \
 		SBOM_ARTIFACT=release-digests \
@@ -179,7 +179,7 @@ setup() {
 	local gh_output="${BATS_TEST_TMPDIR}/gh_output"
 	: >"${gh_output}"
 	run env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${gh_output}" \
-		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+		REPOSITORY="HuntedRaven7/Fluorite" \
 		BUILD_WORKFLOW=build-image.yml BUILD_BRANCH=main \
 		IMAGE="ghcr.io/huntedraven7" STREAM_NAME=stable \
 		SBOM_ARTIFACT=release-digests \
@@ -198,7 +198,7 @@ setup() {
 	local selected="${BATS_TEST_TMPDIR}/selected"
 	: >"${selected}"
 	env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${selected}" \
-		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+		REPOSITORY="HuntedRaven7/Fluorite" \
 		BUILD_WORKFLOW=build-image.yml BUILD_BRANCH=main \
 		IMAGE="ghcr.io/huntedraven7" STREAM_NAME=stable \
 		SBOM_ARTIFACT=release-digests \
@@ -266,7 +266,7 @@ setup() {
 		: >"${gh_output}"
 		status=0
 		if out="$(env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${gh_output}" \
-			GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
+			REPOSITORY="HuntedRaven7/Fluorite" \
 			BUILD_WORKFLOW=build-image.yml BUILD_BRANCH=main \
 			IMAGE="ghcr.io/huntedraven7" STREAM_NAME=stable \
 			SBOM_ARTIFACT=release-digests \

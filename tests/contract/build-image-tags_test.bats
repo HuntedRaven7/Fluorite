@@ -121,7 +121,7 @@ EOF
 	grep -Fq 'bootc container lint --fatal-warnings' "${VARIANT_WORKFLOW}"
 	grep -Fq 'build/pins.env build/pins-*.env' "${VARIANT_WORKFLOW}"
 	grep -Fq 'tests/qemu/run-e2e.sh' "${VARIANT_WORKFLOW}"
-	grep -Fq 'test -x tests/qemu/run-e2e.sh' "${VARIANT_WORKFLOW}"
+	grep -Fq '[[ -x tests/qemu/run-e2e.sh ]]' "${VARIANT_WORKFLOW}"
 	for action in generate-tags push-image sign-and-publish chunka; do
 		grep -Eq "projectbluefin/actions/bootc-build/${action}@[0-9a-f]{40} # v1" "${VARIANT_WORKFLOW}"
 	done
@@ -148,10 +148,12 @@ EOF
 	(cd "${work}" && env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${out}" \
 		GITHUB_REPOSITORY="HuntedRaven7/Fluorite" \
 		REGISTRY="ghcr.io/HuntedRaven7" \
-		bash "${VERIFY_SCRIPT}")
-	expected="sha256:"
-	for ((i = 0; i < 64; i++)); do expected+="a"; done
-	[ "$(sed -n 's/^digest=//p' "${out}")" = "${expected}" ]
+		bash "${VERIFY_SCRIPT}") >"${gh_output}"
+	for variant in "${VARIANTS[@]}"; do
+		fill=""
+		for ((i = 0; i < 64; i++)); do fill+="$(hex_for "${variant}")"; done
+		grep -Fq "Verified ${variant}@sha256:${fill}" "${gh_output}" || return 1
+	done
 	[ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["variants"]))' "${work}/release-digests/digests.json")" -eq 4 ]
 }
 

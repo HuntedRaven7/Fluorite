@@ -130,7 +130,14 @@ setup() {
 		bash "${GATE_SCRIPT}"
 	[ "$status" -eq 0 ]
 	[ "$(sed -n 's/^build_sha=//p' "${out}")" = "$(printf '%040d' 100)" ]
-	[ "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["variants"]))' "${out}")" -eq 4 ]
+	[ "$(python3 -c '
+import json,sys
+lines=open(sys.argv[1]).read().splitlines()
+start=lines.index("digests<<EOF")+1
+end=lines.index("EOF",start)
+d=json.loads("\n".join(lines[start:end]))
+print(len(d["variants"]))
+' "${out}")" -eq 4 ]
 }
 
 @test "promote: the gate refuses a variant whose registry digest drifted or signature is missing" {

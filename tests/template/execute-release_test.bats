@@ -18,7 +18,7 @@ WORKFLOW="${SCRIPT_DIR}/../../.github/workflows/execute-release.yml"
 
 setup() {
 	local line
-	line=$(grep -F 'COMMIT_MESSAGE" =~ ' "${WORKFLOW}")
+	line=$(grep -F 'COMMIT_MESSAGE}" =~ ' "${WORKFLOW}")
 
 	# Strip the shell wrapper, leaving the pattern itself.
 	PATTERN="${line#*=~ }"

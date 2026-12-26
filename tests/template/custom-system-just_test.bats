@@ -37,14 +37,24 @@ EOF
 #!/usr/bin/env bash
 printf 'install %s\n' "$*" >>"${CALL_LOG}"
 if [[ "${1:-}" == "-d" ]]; then
-    mkdir -p "${@: -1}"
+    shift
+    while (( $# > 0 )); do
+        if [[ "$1" == "-m" ]]; then
+            shift 2
+        else
+            mkdir -p "$1"
+            shift
+        fi
+    done
 else
     cp "${@: -2:1}" "${@: -1}"
 fi
 EOF
-    cat >"${WORKDIR}/bin/just" <<'EOF'
+    # Named just-bin so real `just` stays on PATH for recipe tests; install.sh's
+    # /usr/bin/just check is redirected to this stub in a sandbox copy.
+    cat >"${WORKDIR}/bin/just-bin" <<'EOF'
 #!/usr/bin/env bash
-printf 'just %s\n' "$*" >>"${CALL_LOG}"
+exit 0
 EOF
     chmod +x "${WORKDIR}/bin"/*
     export PATH="${WORKDIR}/bin:${PATH}" CALL_LOG
@@ -75,7 +85,7 @@ teardown() {
     cp "${REPO_ROOT}/custom/ujust/"*.just "${WORKDIR}/src/"
     cp "${UJUST_WRAPPER}" "${WORKDIR}/src/ujust"
     cp "${REPO_ROOT}/custom/ujust/justfile" "${WORKDIR}/src/justfile"
-    sed "s#/usr/bin/just#${WORKDIR}/bin/just#" "${INSTALL_SH}" >"${WORKDIR}/install.sh"
+    sed "s#/usr/bin/just#${WORKDIR}/bin/just-bin#" "${INSTALL_SH}" >"${WORKDIR}/install.sh"
 
     run env PREFIX="${WORKDIR}/prefix" bash "${WORKDIR}/install.sh" "${WORKDIR}/src"
     [ "$status" -eq 0 ]
@@ -87,7 +97,9 @@ teardown() {
 }
 
 @test "install.sh: fails when no .just recipe files are present" {
-    sed "s#/usr/bin/just#${WORKDIR}/bin/just#" "${INSTALL_SH}" >"${WORKDIR}/install.sh"
+    cp "${UJUST_WRAPPER}" "${WORKDIR}/src/ujust"
+    cp "${REPO_ROOT}/custom/ujust/justfile" "${WORKDIR}/src/justfile"
+    sed "s#/usr/bin/just#${WORKDIR}/bin/just-bin#" "${INSTALL_SH}" >"${WORKDIR}/install.sh"
     run env PREFIX="${WORKDIR}/prefix" bash "${WORKDIR}/install.sh" "${WORKDIR}/src"
     [ "$status" -ne 0 ]
     [[ "$output" == *"no .just recipe files found"* ]]

@@ -24,14 +24,14 @@ setup() {
     MOCKDIR="${WORKDIR}/bin"
     CALL_LOG="${WORKDIR}/calls.log"
     mkdir -p "${MOCKDIR}" "${WORKDIR}/usr/share/fluorite/nftables" \
-        "${WORKDIR}/etc" "${WORKDIR}/usr/share/fluorite/homebrew" \
+        "${WORKDIR}/etc" "${WORKDIR}/etc/docker" \
+        "${WORKDIR}/usr/share/fluorite/homebrew" \
         "${WORKDIR}/usr/share/ublue-os/homebrew"
     : >"${CALL_LOG}"
 
     for profile in ssh-only docker closed; do
         printf 'table inet filter {}\n' >"${WORKDIR}/usr/share/fluorite/nftables/${profile}.conf"
     done
-    printf '{"log-driver":"json-file"}\n' >"${WORKDIR}/etc/docker/daemon.json" 2>/dev/null || true
 
     sed \
         -e "s#/usr/share/fluorite/nftables#${WORKDIR}/usr/share/fluorite/nftables#g" \
@@ -106,10 +106,24 @@ teardown() {
     rm -rf "${WORKDIR}"
 }
 
+# Usage: _run_recipe RECIPE [VAR=val ...] [RECIPE_ARGS ...]
 _run_recipe() {
-    local recipe="$1"
+    local recipe="$1" item
     shift
-    run env "$@" just --justfile "${WORKDIR}/justfile" --working-directory "${WORKDIR}" "${recipe}"
+    local envs=() args=()
+    for item in "$@"; do
+        if [[ "${item}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            envs+=("${item}")
+        else
+            args+=("${item}")
+        fi
+    done
+    local cmd=(just --justfile "${WORKDIR}/justfile" --working-directory "${WORKDIR}" "${recipe}" "${args[@]}")
+    if (( ${#envs[@]} > 0 )); then
+        run env "${envs[@]}" "${cmd[@]}"
+    else
+        run "${cmd[@]}"
+    fi
 }
 
 @test "configure-firewall: applies a valid profile and enables nftables.service" {
@@ -135,7 +149,9 @@ _run_recipe() {
 }
 
 @test "configure-docker: fails when docker is not installed" {
-    rm -f "${MOCKDIR}/docker"
+    # The CI runner has a real /usr/bin/docker; force the recipe's guard to
+    # take the missing-docker branch in the sandbox copy.
+    sed -i 's/command -v docker/false/' "${WORKDIR}/server.just"
     _run_recipe configure-docker
     [ "$status" -ne 0 ]
     [[ "$output" == *"docker is not installed"* ]]
@@ -162,7 +178,7 @@ EOF
     chmod +x "${MOCKDIR}/nvidia-ctk"
     _run_recipe configure-nvidia-container-toolkit
     [ "$status" -eq 0 ]
-    grep -Fq 'nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml' "${CALL_LOG}"
+    grep -Fq "nvidia-ctk cdi generate --output=${WORKDIR}/etc/cdi/nvidia.yaml" "${CALL_LOG}"
     grep -Fq 'nvidia-ctk runtime configure --runtime=docker' "${CALL_LOG}"
 }
 

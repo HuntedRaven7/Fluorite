@@ -133,5 +133,6 @@ run_gate() {
         }
         END { exit bad }
     ' "${active[@]}"
-    [ "$status" -ne 0 ]
+    # awk exits 0 when no forbidden lines are present.
+    [ "$status" -eq 0 ]
 }
