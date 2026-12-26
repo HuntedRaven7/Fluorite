@@ -16,5 +16,15 @@ Common ships. Overriding that way is intended.
 `custom/files/` is the seam for system payloads outside `~/.config/`. The
 `customize` skill decides which seam a given file belongs in.
 
+## Workstation seeds
+
+The `umbriel/`, `quickshell/`, and `mise/` subtrees hold the Fluorite
+workstation defaults (Umbriel compositor config with Quickshell autostart, a
+minimal Quickshell panel, and user-level mise config). `build/50-workstation.sh`
+installs canonical copies under `/usr/share/fluorite/` and into
+`/etc/skel/.config/` only for `workstation*` variants; system-level
+configuration (`/etc/ly/config.ini`, `/etc/mise/config.toml`,
+`/etc/profile.d/mise.sh`) is written by that script as well.
+
 `environment.d/10-example.conf` is the shipped example: inert as written, and
 safe to replace.

@@ -1,0 +1,4 @@
+# Fluorite user-level mise configuration.
+# Seeded into ~/.config/mise/config.toml for new workstation users.
+# Add per-user [tools] entries here; /etc/mise/config.toml holds system defaults.
+[settings]
