@@ -116,6 +116,9 @@ _ssh_opts() {
 guest_cmd() {
     local -a opts=()
     mapfile -t opts < <(_ssh_opts)
+    # SC2029: the command string is intentionally expanded locally and executed
+    # on the guest by sshd; SC2094: stdin is a local script, never the remote file.
+    # shellcheck disable=SC2029,SC2094
     ssh "${opts[@]}" root@127.0.0.1 "$@"
 }
 
@@ -131,6 +134,9 @@ guest_script() {
         [[ "${arg}" =~ ^[a-zA-Z0-9_./:=@+-]*$ ]] || die "unsafe guest script argument: ${arg}"
         quoted+=("$(printf '%q' "${arg}")")
     done
+    # SC2029: "bash -s -- ..." runs on the guest; SC2094: stdin reads the local
+    # script while the remote shell only writes /tmp/fluorite-e2e, not ${script}.
+    # shellcheck disable=SC2029,SC2094
     ssh "${opts[@]}" root@127.0.0.1 "bash -s -- ${quoted[*]:-}" <"${script}"
 }
 
@@ -143,6 +149,9 @@ guest_upload_scripts() {
     guest_cmd mkdir -p /tmp/fluorite-e2e
     for script in "${script_dir}"/*.sh; do
         [[ -f "${script}" ]] || continue
+        # SC2029: the remote path is built locally from the basename; SC2094:
+        # stdin reads the local script while sshd writes a different remote path.
+        # shellcheck disable=SC2029,SC2094
         ssh "${opts[@]}" root@127.0.0.1 "cat >/tmp/fluorite-e2e/$(basename "${script}")" <"${script}"
         guest_cmd chmod 755 "/tmp/fluorite-e2e/$(basename "${script}")"
     done

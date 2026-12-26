@@ -3,7 +3,7 @@
 # Usage: check-base.sh [pins-file]
 set -euo pipefail
 export SHELLOPTS
-# shellcheck source=common.sh
+# shellcheck source=tests/qemu/guest/common.sh
 source /tmp/fluorite-e2e/common.sh
 
 pins_file="${1:-/tmp/fluorite-e2e/pins.expected}"

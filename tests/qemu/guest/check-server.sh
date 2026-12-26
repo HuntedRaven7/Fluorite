@@ -2,7 +2,7 @@
 # Checks for the Fluorite server variant (also invoked by server-nvidia).
 set -euo pipefail
 export SHELLOPTS
-# shellcheck source=common.sh
+# shellcheck source=tests/qemu/guest/common.sh
 source /tmp/fluorite-e2e/common.sh
 
 e2e_check "SSH daemon is active" bash -c '

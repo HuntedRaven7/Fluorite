@@ -7,17 +7,17 @@ set -euo pipefail
 
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${HARNESS_DIR}/../.." && pwd)"
-# shellcheck source=lib/common.sh
+# shellcheck source=tests/qemu/lib/common.sh
 source "${HARNESS_DIR}/lib/common.sh"
-# shellcheck source=lib/disk.sh
+# shellcheck source=tests/qemu/lib/disk.sh
 source "${HARNESS_DIR}/lib/disk.sh"
-# shellcheck source=lib/qemu.sh
+# shellcheck source=tests/qemu/lib/qemu.sh
 source "${HARNESS_DIR}/lib/qemu.sh"
-# shellcheck source=lib/checks.sh
+# shellcheck source=tests/qemu/lib/checks.sh
 source "${HARNESS_DIR}/lib/checks.sh"
 
 VARIANTS=(server server-nvidia workstation workstation-nvidia)
-# shellcheck source=config/variants.env
+# shellcheck source=tests/qemu/config/variants.env
 source "${HARNESS_DIR}/config/variants.env"
 
 IMAGE_INPUT=""
