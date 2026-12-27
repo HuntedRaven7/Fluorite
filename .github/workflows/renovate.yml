@@ -14,12 +14,9 @@ on:
 permissions: {}
 
 jobs:
-  # A job that calls a reusable workflow cannot hold steps, and
-  # `jobs.<job_id>.if` cannot read the secrets context, so the token check needs
-  # a job of its own to pass the answer on.
   token:
     name: Check for a Renovate token
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions: {}
     outputs:
       configured: ${{ steps.check.outputs.configured }}

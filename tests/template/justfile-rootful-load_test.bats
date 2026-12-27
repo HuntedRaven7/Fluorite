@@ -105,7 +105,7 @@ refute_logged() {
 @test "_rootful_load_image: exits without touching podman when SUDO_USER is set" {
 	run env SUDO_USER=someone \
 		just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image localhost/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"Already root or running under sudo"* ]]
 	[ ! -s "${PODMAN_LOG}" ]
@@ -114,12 +114,12 @@ refute_logged() {
 
 @test "_rootful_load_image: copies the user image to root when root holds a different ID" {
 	run_recipe just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image localhost/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -eq 0 ]
 
-	grep -qx 'user: inspect -t image localhost/finpilot:stable' "${PODMAN_LOG}"
-	grep -qx 'root: images -q --filter reference=localhost/finpilot:stable' "${PODMAN_LOG}"
-	grep -qx "root: image scp ${UID}@localhost::localhost/finpilot:stable root@localhost::localhost/finpilot:stable" "${PODMAN_LOG}"
+	grep -qx 'user: inspect -t image localhost/server:stable' "${PODMAN_LOG}"
+	grep -qx 'root: images -q --filter reference=localhost/server:stable' "${PODMAN_LOG}"
+	grep -qx "root: image scp ${UID}@localhost::localhost/server:stable root@localhost::localhost/server:stable" "${PODMAN_LOG}"
 	refute_logged ' pull ' "${PODMAN_LOG}"
 }
 
@@ -129,7 +129,7 @@ refute_logged() {
 	AMBIENT_TMPDIR="$(mktemp -d)"
 	run_recipe TMPDIR="${AMBIENT_TMPDIR}" \
 		just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image localhost/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -eq 0 ]
 
 	# The scp stages a full image export; /tmp is often a small tmpfs, so the
@@ -140,7 +140,7 @@ refute_logged() {
 
 @test "_rootful_load_image: removes its scp scratch directory after a successful copy" {
 	run_recipe just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image localhost/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -eq 0 ]
 
 	run compgen -G "${SANDBOX}/_build_podman_scp.*"
@@ -150,7 +150,7 @@ refute_logged() {
 @test "_rootful_load_image: does not copy when root already holds the same image ID" {
 	export STUB_ROOT_ID="${STUB_USER_ID}"
 	run_recipe just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image localhost/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -eq 0 ]
 
 	refute_logged 'image scp' "${PODMAN_LOG}"
@@ -162,11 +162,11 @@ refute_logged() {
 @test "_rootful_load_image: pulls into root when the image is not in the user store" {
 	export STUB_INSPECT_STATUS=125
 	run_recipe just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image ghcr.io/projectbluefin/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -eq 0 ]
 
-	grep -qx 'root: pull ghcr.io/projectbluefin/finpilot:stable' "${PODMAN_LOG}"
-	grep -qx 'podman pull ghcr.io/projectbluefin/finpilot:stable' "${SUDO_LOG}"
+	grep -qx 'root: pull localhost/server:stable' "${PODMAN_LOG}"
+	grep -qx 'podman pull localhost/server:stable' "${SUDO_LOG}"
 	refute_logged 'image scp' "${PODMAN_LOG}"
 	refute_logged '^root: images' "${PODMAN_LOG}"
 }
@@ -174,17 +174,17 @@ refute_logged() {
 @test "_rootful_load_image: fails when the escalated scp fails" {
 	export STUB_SCP_STATUS=1
 	run_recipe just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
-		_rootful_load_image localhost/finpilot stable
+		_rootful_load_image server stable
 	[ "$status" -ne 0 ]
 }
 
-@test "_rootful_load_image: uses the IMAGE_NAME and DEFAULT_TAG defaults" {
-	run_recipe IMAGE_NAME=myimage DEFAULT_TAG=testing \
+@test "_rootful_load_image: uses the DEFAULT_VARIANT and DEFAULT_TAG defaults" {
+	run_recipe DEFAULT_VARIANT=workstation DEFAULT_TAG=testing \
 		just --justfile "${SANDBOX}/Justfile" --working-directory "${SANDBOX}" \
 		_rootful_load_image
 	[ "$status" -eq 0 ]
 
-	grep -qx 'user: inspect -t image myimage:testing' "${PODMAN_LOG}"
+	grep -qx 'user: inspect -t image localhost/workstation:testing' "${PODMAN_LOG}"
 }
 
 @test "sudoif: uses sudo --askpass when SSH_ASKPASS and DISPLAY are set" {

@@ -79,8 +79,8 @@ DRIFTED_JUST=$'hello:\n        echo hello\n'
 	run just --justfile "${REPO_ROOT}/Justfile" --working-directory "${REPO_ROOT}" check
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"Checking syntax: Justfile"* ]]
-	[[ "$output" == *"custom-apps.just"* ]]
-	[[ "$output" == *"custom-system.just"* ]]
+	[[ "$output" == *"custom/ujust/server.just"* ]]
+	[[ "$output" == *"custom/ujust/system.just"* ]]
 }
 
 @test "check: fails on a drifted .just file and names it" {

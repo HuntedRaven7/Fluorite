@@ -18,7 +18,7 @@ WORKFLOW="${SCRIPT_DIR}/../../.github/workflows/execute-release.yml"
 
 setup() {
 	local line
-	line=$(grep -F '=~ ' "${WORKFLOW}")
+	line=$(grep -F 'COMMIT_MESSAGE}" =~ ' "${WORKFLOW}")
 
 	# Strip the shell wrapper, leaving the pattern itself.
 	PATTERN="${line#*=~ }"
@@ -40,8 +40,9 @@ setup() {
 @test "execute-release: accepts the rendered promotion PR title" {
 	# Insurance: this becomes the subject if the branch ever carries more than
 	# one commit, or if the repository setting changes to PR_TITLE.
-	[[ "ci(promote): finpilot main → stable 2026-09-17" =~ ${PATTERN} ]]
-	[[ "ci(promote): finpilot main → stable 2026-09-17 (#22)" =~ ${PATTERN} ]]
+	[[ "ci(promote): main -> stable" =~ ${PATTERN} ]]
+	[[ "ci(promote): Fluorite main → stable 2026-12-26" =~ ${PATTERN} ]]
+	[[ "ci(promote): Fluorite main → stable 2026-12-26 (#22)" =~ ${PATTERN} ]]
 }
 
 @test "execute-release: rejects the subjects a promotion never produces" {
@@ -61,14 +62,31 @@ setup() {
 @test "release workflows: the signature identity is scoped to this repository" {
 	# A signature's identity is the signing workflow's URL. Matching the owner and
 	# then any repository (`[^/]+`) accepts a signature minted by any repo in the
-	# org, so the identity must name this repository. github.repository keeps that
-	# true in a fork without hardcoding the owner.
-	run grep -rlF 'https://github\.com/${{ github.repository }}/\.github/workflows/' \
-		"${REPO_ROOT}/.github/workflows/"
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"execute-release.yml"* ]]
-	[[ "$output" == *"promote-main-to-stable.yml"* ]]
+	# org, so the identity must name this repository. GITHUB_REPOSITORY keeps that
+	# true in a fork without hardcoding the owner. Fixed-string matching avoids
+	# ERE interpretations of the literal backslashes in cosign's regexp.
+	local restricted='https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/'
+	grep -Fq -- "--certificate-identity-regexp \"^${restricted}\"" "${WORKFLOW}"
+	grep -Fq -- "--certificate-identity-regexp \"^${restricted}\"" \
+		"${REPO_ROOT}/.github/workflows/promote-main-to-stable.yml"
 
 	# The org-wide form is the regression this guards.
 	! grep -rqF 'github.repository_owner }}/[^/]+/\.github' "${REPO_ROOT}/.github/workflows/"
+}
+
+@test "execute-release: verifies signatures and exact digests for all four variants" {
+	grep -Fq 'variants=(server server-nvidia workstation workstation-nvidia)' "${WORKFLOW}"
+	grep -Fq 'cosign verify' "${WORKFLOW}"
+	grep -Fq 'release-digests' "${WORKFLOW}"
+	grep -Fq 'skopeo inspect --format' "${WORKFLOW}"
+	grep -Fq 'No main build has cosign-verified digests matching all four :stable-testing images' "${WORKFLOW}"
+}
+
+@test "execute-release: promotes exact digests to :stable without rebuilding" {
+	grep -Fq 'skopeo copy' "${WORKFLOW}"
+	grep -Fq '"docker://${registry}/${variant}@${digest}"' "${WORKFLOW}"
+	grep -Fq '"docker://${registry}/${variant}:stable"' "${WORKFLOW}"
+	grep -Fq 'Promoted ${variant}:stable -> ${digest}' "${WORKFLOW}"
+	! grep -Fq 'just build' "${WORKFLOW}"
+	grep -Fq 'uses: ./.github/workflows/release-from-build.yml' "${WORKFLOW}"
 }

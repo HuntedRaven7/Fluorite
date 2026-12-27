@@ -1,40 +1,31 @@
 name: Cleanup Old Images
+
 on:
   schedule:
     - cron: "0 0 * * 0" # Weekly on Sunday at midnight UTC
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
 
 jobs:
   delete-older-than-90:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Resolve package name
-        id: package
-        shell: bash
-        run: |
-          # Derive the cleanup target from the repository name (lowercased),
-          # exactly as build-image.yml derives the publish target, so a renamed
-          # fork cleans the package it actually pushes.
-          name="${{ github.event.repository.name }}"
-          echo "name=${name,,}" >> "${GITHUB_OUTPUT}"
-
       - name: Cleanup old images
         uses: projectbluefin/actions/bootc-build/ghcr-cleanup@92445db63e79c0251cb9b8d299916248b2398450 # v1
         with:
-          packages: ${{ steps.package.outputs.name }}
+          packages: server,server-nvidia,workstation,workstation-nvidia
           older-than: 90 days
           keep-n-tagged: 7
           keep-n-untagged: 7
-          # The tags installed systems and the promotion follow. Age alone would
-          # delete :stable once it goes 90 days without a promotion.
-          exclude-tags: stable,stable-testing,testing
+          # Channel tags are never deleted by age: :stable may go 90 days
+          # without a promotion while installed systems still follow it.
+          exclude-tags: stable,stable-testing,testing,ci
           github-token: ${{ secrets.GITHUB_TOKEN }}

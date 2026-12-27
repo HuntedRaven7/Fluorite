@@ -4,8 +4,7 @@
 # build/validate-brewfiles.sh is the single implementation of Brewfile
 # validation. It exists because Brewfiles are a Ruby DSL: handing a
 # PR-controlled Brewfile to `brew bundle` / `brew bundle check` executes it.
-# `pre-commit run --all-files` runs in CI (pr-validation.yml ->
-# projectbluefin/actions/bootc-build/validate-pr), so a local hook that
+# `pre-commit run --all-files` runs in CI (pr-validation.yml), so a local hook that
 # re-implements Brewfile handling re-opens that path by a second route.
 #
 # These tests fail if the hook stops being a caller of the single

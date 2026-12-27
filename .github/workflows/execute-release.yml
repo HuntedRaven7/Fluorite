@@ -1,26 +1,33 @@
 ---
+# Stable promotion: verify and copy the exact signed four-variant digest set.
+#
+# `stable` performs NO builds. Promotion resolves the digests that main's
+# "Build and Push Image" workflow recorded in its `release-digests` artifact,
+# requires :stable-testing to point at those exact digests and requires a valid
+# cosign keyless OIDC signature for each of the four variants, then copies
+# those digests to :stable with skopeo (never a rebuild) and verifies them again.
 name: Execute Release
 
-# A stable release is an OCI promotion, not another build. Only the squash
-# promotion commit is eligible automatically; maintainers may dispatch this
-# workflow for deliberate recovery after inspecting the candidate.
 on:
   push:
     branches:
       - stable
   workflow_dispatch:
 
-permissions:
-  id-token: write
+permissions: {}
 
 concurrency:
   group: execute-release
   cancel-in-progress: false
 
+env:
+  # renovate: datasource=github-releases depName=sigstore/cosign-installer
+  COSIGN_VERSION: "v4.1.4"
+
 jobs:
   check-trigger:
     name: Check release trigger
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       is-promotion: ${{ steps.check.outputs.is-promotion }}
     steps:
@@ -34,92 +41,155 @@ jobs:
             echo "is-promotion=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-
-          # A squash merge picks its subject from `squash_merge_commit_title`:
-          # this repo is COMMIT_OR_PR_TITLE and the promotion branch always
-          # carries a single commit, so the subject is the factory's own
-          # "chore: promote <source> to <target>". The rendered PR title,
-          # "ci(promote): <image> <source> → <target> <date>", is accepted too:
-          # it becomes the subject if the branch ever carries more than one
-          # commit or the setting changes to PR_TITLE. A merge commit produces
-          # neither.
+          # A squash merge of auto/promote-main-to-stable takes its subject
+          # from the single commit: "chore: promote main to stable". The
+          # rendered PR title is accepted too if the branch ever has >1 commit.
           if [[ "${COMMIT_MESSAGE}" =~ ^(ci[(]promote[)]:|chore:[[:space:]]+promote[[:space:]]) ]]; then
             echo "is-promotion=true" >> "${GITHUB_OUTPUT}"
           else
             echo "is-promotion=false" >> "${GITHUB_OUTPUT}"
           fi
 
-      # A push to `stable` that is not a promotion is always a mistake: stable
-      # receives no builds, so an image can only reach :stable through the
-      # candidate digest this workflow promotes. Fail loudly instead of
-      # reporting success without promoting anything.
       - name: Refuse a non-promotion push to stable
         if: steps.check.outputs.is-promotion != 'true'
         shell: bash
         run: |
           set -euo pipefail
           echo "::error::This push to stable is not a promotion commit; nothing was promoted."
-          echo "::error::Land the change on main, then promote it: merge the PR from promote-main-to-stable.yml, or dispatch that workflow to expedite. Dispatch this workflow instead to promote the current candidate after inspecting it."
+          echo "::error::Land changes on main and merge the PR from promote-main-to-stable.yml, or dispatch this workflow after inspecting the candidate."
           exit 1
 
-  execute:
-    name: Gate and promote candidate digest
+  promote:
+    name: Verify signatures and promote exact digests
     needs: check-trigger
     if: needs.check-trigger.outputs.is-promotion == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     permissions:
       actions: read
-      contents: write
-      issues: write
+      contents: read
+      id-token: write
       packages: write
-      pull-requests: write
-    uses: projectbluefin/actions/.github/workflows/reusable-execute-release.yml@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
-    with:
-      registry: ghcr.io/${{ github.repository_owner }}
-      variants: >-
-        [{"image":"${{ github.event.repository.name }}","source_tag":"testing","target_tag":"stable"}]
-      cosign_identity_regexp: >-
-        ^https://github\.com/${{ github.repository }}/\.github/workflows/
-      fast_forward_sha: ${{ github.sha }}
-      # The reusable refuses to resolve the mutable :testing tag unless main's
-      # tree still matches the promoted commit, so a promotion that has fallen
-      # behind main fails instead of publishing a newer candidate than the one
-      # the promotion PR was reviewed against. A manual dispatch is deliberate
-      # recovery — a maintainer inspected the candidate — so it is exempt.
-      source_branch: ${{ github.event_name == 'push' && 'main' || '' }}
-      # Personal image, so no e2e suites run. The reusable re-verifies the
-      # resolved candidate's cosign signature and copies that digest to :stable
-      # without rebuilding.
-      run_release_gate: false
-    secrets: inherit
+    outputs:
+      digests_json: ${{ steps.verify.outputs.digests_json }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+    steps:
+      - name: Install skopeo and cosign
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+          printf '%s' "${GH_TOKEN}" | skopeo login ghcr.io \
+            -u "${GITHUB_ACTOR}" --password-stdin
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            -o /tmp/cosign-installer.sh \
+            "https://raw.githubusercontent.com/sigstore/cosign-installer/${COSIGN_VERSION}/install-cosign.sh"
+          COSIGN_INSTALL_ALL=1 COSIGN_VERSION="${COSIGN_VERSION}" bash /tmp/cosign-installer.sh
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Verify candidate cosign signatures and exact digests for all four variants
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          registry="${REGISTRY,,}"
+          variants=(server server-nvidia workstation workstation-nvidia)
+          runs=$(gh run list --repo "${GITHUB_REPOSITORY}" \
+            --workflow build-image.yml --branch main --status success \
+            --limit 100 --json databaseId)
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "${scratch}"' EXIT
+          matched=""
+          while IFS= read -r run_id; do
+            if ! gh run download "${run_id}" --repo "${GITHUB_REPOSITORY}" \
+              --name release-digests --dir "${scratch}/${run_id}" 2>/dev/null; then
+              continue
+            fi
+            [[ -f "${scratch}/${run_id}/digests.json" ]] || continue
+            ok=1
+            for variant in "${variants[@]}"; do
+              file="${scratch}/${run_id}/${variant}.digest"
+              [[ -f "${file}" ]] || { ok=0; break; }
+              digest="$(<"${file}")"
+              [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { ok=0; break; }
+              live="$(skopeo inspect --format '{{.Digest}}' \
+                "docker://${registry}/${variant}:stable-testing" 2>/dev/null || true)"
+              [[ "${live}" == "${digest}" ]] || { ok=0; break; }
+              cosign verify \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/" \
+                "${registry}/${variant}@${digest}" >/dev/null 2>&1 || { ok=0; break; }
+            done
+            if [[ "${ok}" -eq 1 ]]; then
+              matched="${scratch}/${run_id}"
+              break
+            fi
+          done < <(jq -r '.[].databaseId' <<<"${runs}")
+          if [[ -z "${matched}" ]]; then
+            echo "::error::No main build has cosign-verified digests matching all four :stable-testing images; refusing to promote."
+            exit 1
+          fi
+          mkdir -p stable-digests
+          cp "${matched}/"* stable-digests/
+          {
+            echo "digests_json<<EOF"
+            cat stable-digests/digests.json
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+          echo "All four candidate digests are exact and cosign-verified."
+
+      - name: Promote exact digests to :stable without rebuilding
+        shell: bash
+        run: |
+          set -euo pipefail
+          registry="${REGISTRY,,}"
+          variants=(server server-nvidia workstation workstation-nvidia)
+          for variant in "${variants[@]}"; do
+            digest="$(<"stable-digests/${variant}.digest")"
+            skopeo copy \
+              "docker://${registry}/${variant}@${digest}" \
+              "docker://${registry}/${variant}:stable"
+            promoted="$(skopeo inspect --format '{{.Digest}}' \
+              "docker://${registry}/${variant}:stable")"
+            if [[ "${promoted}" != "${digest}" ]]; then
+              echo "::error::${variant}:stable digest ${promoted} != promoted digest ${digest}"
+              exit 1
+            fi
+            cosign verify \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/" \
+              "${registry}/${variant}@${digest}" >/dev/null
+            printf '%s\n' "${registry}/${variant}@${digest}" > "stable-digests/${variant}.ref"
+            printf '%s\n' "${digest#sha256:}" > "stable-digests/${variant}.sha256"
+            echo "Promoted ${variant}:stable -> ${digest} (signature verified)"
+          done
+
+      - name: Upload stable digest set
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stable-digests
+          path: stable-digests/
+          if-no-files-found: error
+          retention-days: 90
 
   release-notes:
     name: Create stable GitHub release
-    needs: execute
-    if: always() && needs.execute.result == 'success'
+    needs: promote
+    if: needs.promote.result == 'success'
     permissions:
       actions: read
       contents: write
-      id-token: write
       packages: read
-    # Finpilot's build uploads the SBOM as an artifact from the already-built
-    # local image (see build-image.yml), bound to the pushed digest. The release
-    # downloads that artifact instead of scanning the promoted image inline, so
-    # the runner never pulls and unpacks the ~3 GB image a second time and the
-    # SBOM is produced instead of being killed (finpilot #678). The pinned
-    # reusable selects the newest successful build and would attach a newer
-    # build's SBOM to an older promoted image, so finpilot uses a local copy
-    # (release-from-build.yml) that binds the download to the exact promoted
-    # digest below, with no rebuild.
     uses: ./.github/workflows/release-from-build.yml
     with:
       stream_name: stable
-      image: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
-      checkout_ref: stable
-      project_name: ${{ github.event.repository.name }}
-      badge_label: Stable
-      build_workflow: build-image.yml
-      build_branch: main
-      sbom_artifact: sbom-finpilot
+      project_name: Fluorite
+      digests_json: ${{ needs.promote.outputs.digests_json }}
       cert_identity_regexp: >-
         ^https://github\.com/${{ github.repository }}/\.github/workflows/
       docs_url: ${{ github.server_url }}/${{ github.repository }}/releases
