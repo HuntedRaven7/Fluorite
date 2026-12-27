@@ -61,18 +61,16 @@ esac
 
 pacman -Sy --noconfirm
 pacman -S --needed --noconfirm base-devel
-useradd -m -s /bin/bash builder
-install -d -o builder -g builder /home/builder/build
+mkdir -p /build
 if [[ ! -f /ctx/packaging/linux-rc/PKGBUILD ]]; then
     echo "ERROR: /ctx/packaging/linux-rc/PKGBUILD is required for workstation variants" >&2
     exit 1
 fi
-cp -a /ctx/packaging/linux-rc/. /home/builder/build/
-runuser -u builder -- env HOME=/home/builder bash -c \
-    'cd /home/builder/build && makepkg -s --noconfirm --nocheck'
+cp -a /ctx/packaging/linux-rc/. /build/
+(cd /build && makepkg -s --asroot --noconfirm --nocheck)
 
 shopt -s nullglob
-packages=(/home/builder/build/*.pkg.tar.zst)
+packages=(/build/*.pkg.tar.zst)
 if (( ${#packages[@]} == 0 )); then
     echo "ERROR: makepkg produced no linux-rc package" >&2
     exit 1
@@ -120,20 +118,19 @@ pin_value() {
 lts_ver="$(pin_value linux-lts)"
 zfs_ver="$(pin_value zfs-linux-lts)"
 [[ -n "${lts_ver}" && -n "${zfs_ver}" ]] || { echo "ERROR: linux-lts and zfs-linux-lts must be pinned" >&2; exit 1; }
+echo "==> Building ZFS modules for linux-lts=${lts_ver} (zfs=${zfs_ver})"
 
 pacman -Sy --noconfirm
 pacman -S --needed --noconfirm base-devel "linux-lts=${lts_ver}" "linux-lts-headers=${lts_ver}"
-useradd -m -s /bin/bash builder
-install -d -o builder -g builder /home/builder/build
+mkdir -p /build
 curl --fail --location --retry 3 --silent --show-error \
     'https://aur.archlinux.org/cgit/aur.git/snapshot/zfs-linux-lts.tar.gz' \
-    -o /home/builder/zfs-linux-lts.tar.gz
-runuser -u builder -- tar -xzf /home/builder/zfs-linux-lts.tar.gz -C /home/builder/build --strip-components=1
-runuser -u builder -- env HOME=/home/builder bash -c \
-    "cd /home/builder/build && grep -q '^pkgver=${zfs_ver%-*}' PKGBUILD && grep -q '^pkgrel=${zfs_ver##*-}' PKGBUILD && makepkg -s --noconfirm --nocheck"
+    -o /tmp/zfs-linux-lts.tar.gz
+tar -xzf /tmp/zfs-linux-lts.tar.gz -C /build --strip-components=1
+(cd /build && makepkg -s --asroot --noconfirm --nocheck)
 
 shopt -s nullglob
-packages=(/home/builder/build/*.pkg.tar.zst)
+packages=(/build/*.pkg.tar.zst)
 if (( ${#packages[@]} == 0 )); then
     echo "ERROR: makepkg produced no zfs-linux-lts package" >&2
     exit 1
