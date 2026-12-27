@@ -144,7 +144,11 @@ jobs:
             exit 1
           fi
           bash -n "${pkgbuild}"
-          grep -qE '^pkgname=\(.*linux-rc.*linux-rc-headers' "${pkgbuild}" || \
+          # Arch split packages may declare pkgname as a multi-line array
+          # built from pkgbase rather than on a single line.
+          grep -qE '^pkgbase=linux-rc$' "${pkgbuild}"
+          grep -qE '^[[:space:]]*"\$\{pkgbase\}-headers"' "${pkgbuild}" || \
+            grep -qE '^pkgname=\(.*linux-rc.*linux-rc-headers' "${pkgbuild}" || \
             grep -qE '^pkgname=linux-rc' "${pkgbuild}"
           # The RC source must be pinned: either a kernel.org RC tarball or a
           # signed, pinned kernel.org git tag.
