@@ -60,14 +60,19 @@ case "${VARIANT}" in
 esac
 
 pacman -Sy --noconfirm
-pacman -S --needed --noconfirm base-devel
-mkdir -p /build
+pacman -S --needed --noconfirm base-devel sudo
+useradd -m -s /bin/bash builder
+printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/builder
+chmod 0440 /etc/sudoers.d/builder
+install -d -o builder -g builder /build
 if [[ ! -f /ctx/packaging/linux-rc/PKGBUILD ]]; then
     echo "ERROR: /ctx/packaging/linux-rc/PKGBUILD is required for workstation variants" >&2
     exit 1
 fi
 cp -a /ctx/packaging/linux-rc/. /build/
-(cd /build && makepkg -s --asroot --noconfirm --nocheck)
+chown -R builder:builder /build
+runuser -u builder -- env HOME=/home/builder bash -c \
+    'cd /build && makepkg -s --noconfirm --nocheck'
 
 shopt -s nullglob
 packages=(/build/*.pkg.tar.zst)
@@ -121,13 +126,18 @@ zfs_ver="$(pin_value zfs-linux-lts)"
 echo "==> Building ZFS modules for linux-lts=${lts_ver} (zfs=${zfs_ver})"
 
 pacman -Sy --noconfirm
-pacman -S --needed --noconfirm base-devel "linux-lts=${lts_ver}" "linux-lts-headers=${lts_ver}"
-mkdir -p /build
+pacman -S --needed --noconfirm base-devel sudo "linux-lts=${lts_ver}" "linux-lts-headers=${lts_ver}"
+useradd -m -s /bin/bash builder
+printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/builder
+chmod 0440 /etc/sudoers.d/builder
+install -d -o builder -g builder /build
 curl --fail --location --retry 3 --silent --show-error \
     'https://aur.archlinux.org/cgit/aur.git/snapshot/zfs-linux-lts.tar.gz' \
     -o /tmp/zfs-linux-lts.tar.gz
 tar -xzf /tmp/zfs-linux-lts.tar.gz -C /build --strip-components=1
-(cd /build && makepkg -s --asroot --noconfirm --nocheck)
+chown -R builder:builder /build
+runuser -u builder -- env HOME=/home/builder bash -c \
+    'cd /build && makepkg -s --noconfirm --nocheck'
 
 shopt -s nullglob
 packages=(/build/*.pkg.tar.zst)
