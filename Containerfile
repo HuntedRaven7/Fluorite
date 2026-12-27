@@ -71,6 +71,9 @@ if [[ ! -f /ctx/packaging/linux-rc/PKGBUILD ]]; then
 fi
 cp -a /ctx/packaging/linux-rc/. /build/
 chown -R builder:builder /build
+# makepkg verifies the signed kernel.org git tag using the builder's keyring.
+runuser -u builder -- bash -c \
+    'gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys ABAF11C65A2970B130ABE3C479BE3E4300411886 || true'
 runuser -u builder -- env HOME=/home/builder bash -c \
     'cd /build && makepkg -s --noconfirm --nocheck'
 
@@ -80,11 +83,8 @@ if (( ${#packages[@]} == 0 )); then
     echo "ERROR: makepkg produced no linux-rc package" >&2
     exit 1
 fi
-for pkg in "${packages[@]}"; do
-    bsdtar -xf "${pkg}" -C /out \
-        --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.PKGINFO' --exclude='*.INSTALL'
-done
-[[ -d /out/usr/lib/modules ]] || { echo "ERROR: no kernel modules in linux-rc package" >&2; exit 1; }
+mkdir -p /out/packages
+cp -a "${packages[@]}" /out/packages/
 EOF
 
 ###############################################################################
@@ -131,24 +131,29 @@ useradd -m -s /bin/bash builder
 printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/builder
 chmod 0440 /etc/sudoers.d/builder
 install -d -o builder -g builder /build
-curl --fail --location --retry 3 --silent --show-error \
-    'https://aur.archlinux.org/cgit/aur.git/snapshot/zfs-linux-lts.tar.gz' \
-    -o /tmp/zfs-linux-lts.tar.gz
-tar -xzf /tmp/zfs-linux-lts.tar.gz -C /build --strip-components=1
+for pkg in zfs-utils zfs-linux-lts; do
+    curl --fail --location --retry 3 --silent --show-error \
+        "https://aur.archlinux.org/cgit/aur.git/snapshot/${pkg}.tar.gz" \
+        -o "/tmp/${pkg}.tar.gz"
+    mkdir -p "/build/${pkg}"
+    tar -xzf "/tmp/${pkg}.tar.gz" -C "/build/${pkg}" --strip-components=1
+done
 chown -R builder:builder /build
 runuser -u builder -- env HOME=/home/builder bash -c \
-    'cd /build && makepkg -s --noconfirm --nocheck'
+    'cd /build/zfs-utils && makepkg -s --noconfirm --nocheck'
+# zfs-linux-lts declares an exact zfs-utils dependency; its matching package
+# was just built above, so skip makepkg's dependency resolution for it.
+runuser -u builder -- env HOME=/home/builder bash -c \
+    'cd /build/zfs-linux-lts && makepkg -s --noconfirm --nocheck --nodeps'
 
 shopt -s nullglob
-packages=(/build/*.pkg.tar.zst)
+packages=(/build/zfs-utils/*.pkg.tar.zst /build/zfs-linux-lts/*.pkg.tar.zst)
 if (( ${#packages[@]} == 0 )); then
-    echo "ERROR: makepkg produced no zfs-linux-lts package" >&2
+    echo "ERROR: makepkg produced no ZFS packages" >&2
     exit 1
 fi
-for pkg in "${packages[@]}"; do
-    bsdtar -xf "${pkg}" -C /out --include='*.ko*'
-done
-find /out -name '*.ko*' -print -quit | grep -q . || { echo "ERROR: no ZFS kernel modules built" >&2; exit 1; }
+mkdir -p /out/packages
+cp -a "${packages[@]}" /out/packages/
 EOF
 
 ###############################################################################
@@ -158,7 +163,7 @@ EOF
 # come from kernel-rc; LTS headers come from Arch). Only .ko files reach /out.
 FROM archlinux:latest AS nvidia-build
 ARG VARIANT=server
-COPY --from=kernel-rc /out/ /
+COPY --from=kernel-rc /out/packages/ /packages/
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
 #!/usr/bin/env bash
@@ -190,7 +195,11 @@ case "${VARIANT}" in
         pacman -Sy --noconfirm
         pacman -S --needed --noconfirm "linux-lts-headers=$(pin_value linux-lts-headers)"
         ;;
-    *) ;;
+    *)
+        pacman -Sy --noconfirm
+        # shellcheck disable=SC2086
+        pacman -U --noconfirm /packages/linux-rc-headers-*.pkg.tar.zst
+        ;;
 esac
 kver="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n1)"
 [[ -n "${kver}" && -d "/usr/lib/modules/${kver}/build" ]] || { echo "ERROR: kernel headers for ${kver} not found" >&2; exit 1; }
@@ -228,9 +237,10 @@ ARG VERSION=""
 ARG IMAGE_REF="main"
 
 # Compiled artifacts only: no builder users, compilers, or DKMS sources.
-COPY --from=kernel-rc /out/ /
-COPY --from=kernel-lts /out/ /
+COPY --from=kernel-rc /out/packages/ /packages/
+COPY --from=kernel-lts /out/packages/ /packages/
 COPY --from=nvidia-build /out/ /
+ENV KERNEL_PACKAGE_DIR=/packages
 
 ### PHASES
 ## Exactly one RUN per phase, in order. /ctx is the context stage bind mount;
