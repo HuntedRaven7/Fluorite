@@ -154,7 +154,7 @@ jobs:
           forbidden='ghcr\.io/projectbluefin/(common|base)|ghcr\.io/ublue-os/brew|projectbluefin/common|ublue-os/brew|Lumaeris/homebrew-arch|dnf5|rpm-ostree'
           # Explanatory comments may name the layers we deliberately avoid;
           # only active lines are enforced.
-          if awk '{ line=$0; sub(/#.*$/, "", line); if (line ~ /'"${forbidden}"'/) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${files[@]}"; then
+          if awk -v forbidden="${forbidden}" '{ line=$0; sub(/#.*$/, "", line); if (line ~ forbidden) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${files[@]}"; then
             :
           else
             echo "::error::Forbidden upstream layer or Fedora package manager found in build sources"
