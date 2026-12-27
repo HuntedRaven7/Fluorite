@@ -178,7 +178,7 @@ jobs:
           shopt -s nullglob
           sources=(Containerfile Justfile build/*.sh build/*.env)
           forbidden='ghcr\.io/projectbluefin/(common|base)|ghcr\.io/ublue-os/brew|projectbluefin/common|ublue-os/brew|Lumaeris/homebrew-arch|dnf5|rpm-ostree'
-          if awk '{ line=$0; sub(/#.*$/, "", line); if (line ~ /'"${forbidden}"'/) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${sources[@]}"; then
+          if awk -v forbidden="${forbidden}" '{ line=$0; sub(/#.*$/, "", line); if (line ~ forbidden) { print FILENAME ":" FNR ":" line; bad=1 } } END { exit bad }' "${sources[@]}"; then
             :
           else
             echo "::error::Forbidden Fedora/Bluefin layer or package manager found"
