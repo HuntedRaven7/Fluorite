@@ -149,7 +149,8 @@ jobs:
           # The RC source must be pinned: either a kernel.org RC tarball or a
           # signed, pinned kernel.org git tag.
           if ! grep -qE 'https://cdn\.kernel\.org/pub/linux/kernel/v[0-9]+\.x/linux-[0-9]+\.[0-9]+-rc[0-9]+\.tar\.(xz|zst)' "${pkgbuild}"; then
-            grep -qE 'git\+https://git\.kernel\.org/pub/scm/linux/kernel/git/torvalds/linux\.git\?signed#tag=v[0-9]+\.[0-9]+-rc[0-9]+' "${pkgbuild}"
+            grep -qE 'git\+https://git\.kernel\.org/pub/scm/linux/kernel/git/torvalds/linux\.git\?signed#tag=v\$\{_upstream\}' "${pkgbuild}"
+            grep -qE '^_upstream=[0-9]+\.[0-9]+-rc[0-9]+$' "${pkgbuild}"
             grep -qE '^validpgpkeys=\(' "${pkgbuild}"
           fi
           grep -qE '^_arch_config_commit=[0-9a-f]{40}$' "${pkgbuild}"
