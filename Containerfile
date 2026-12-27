@@ -102,18 +102,19 @@ case "${VARIANT}" in
 esac
 
 pin_value() {
-    local key=$1 file line
+    local key=$1 file line value=""
     for file in /ctx/build/pins.env /ctx/build/pins-*.env; do
         [[ -f "${file}" ]] || continue
         while IFS= read -r line || [[ -n "${line}" ]]; do
             line="${line%%#*}"
             if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
-                if [[ "${BASH_REMATCH[2]}" == "${key}" ]]; then
-                    printf '%s\n' "${BASH_REMATCH[3]}"
+                if [[ -z "${value}" && "${BASH_REMATCH[2]}" == "${key}" ]]; then
+                    value="${BASH_REMATCH[3]}"
                 fi
             fi
         done < "${file}"
     done
+    [[ -n "${value}" ]] && printf '%s\n' "${value}"
 }
 
 lts_ver="$(pin_value linux-lts)"
@@ -162,18 +163,19 @@ case "${VARIANT}" in
 esac
 
 pin_value() {
-    local key=$1 file line
+    local key=$1 file line value=""
     for file in /ctx/build/pins.env /ctx/build/pins-*.env; do
         [[ -f "${file}" ]] || continue
         while IFS= read -r line || [[ -n "${line}" ]]; do
             line="${line%%#*}"
             if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
-                if [[ "${BASH_REMATCH[2]}" == "${key}" ]]; then
-                    printf '%s\n' "${BASH_REMATCH[3]}"
+                if [[ -z "${value}" && "${BASH_REMATCH[2]}" == "${key}" ]]; then
+                    value="${BASH_REMATCH[3]}"
                 fi
             fi
         done < "${file}"
     done
+    [[ -n "${value}" ]] && printf '%s\n' "${value}"
 }
 
 case "${VARIANT}" in
