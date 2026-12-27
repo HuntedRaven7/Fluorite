@@ -73,7 +73,7 @@ jobs:
       id-token: write
       packages: write
     outputs:
-      digest: ${{ steps.publish.outputs.digest }}
+      digest: ${{ steps.digest-files.outputs.digest }}
       version: ${{ steps.meta.outputs.version }}
     env:
       VARIANT: ${{ inputs.variant }}
