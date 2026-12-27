@@ -266,7 +266,7 @@ jobs:
       # digest table. Its primary SBOM is the one bound above to the exact
       # promoted server digest; the other three SBOMs were verified the same way.
       - name: Create GitHub release
-        uses: projectbluefin/actions/bootc-build/create-release@3987b5dd25e7e22b545cc275f3176ea74fc085ad # v1
+        uses: projectbluefin/actions/bootc-build/create-release@92445db63e79c0251cb9b8d299916248b2398450 # v1
         with:
           sbom-path: release-assets/server.sbom.json
           sbom-filename: server.spdx.json
