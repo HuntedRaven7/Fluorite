@@ -139,7 +139,7 @@ jobs:
             --status success --limit 100 --json databaseId,headSha)
           scratch="$(mktemp -d)"
           trap 'rm -rf -- "${scratch}"' EXIT
-          while IFS= read -r run_id head_sha; do
+          while read -r run_id head_sha; do
             candidate="${scratch}/${run_id}"
             mkdir -p "${candidate}"
             matched=1
