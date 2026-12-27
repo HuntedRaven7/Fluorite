@@ -1,0 +1,10 @@
+# Reference bootc-image-builder config for the `image-builder` disk backend.
+# tests/qemu/run-e2e.sh generates an equivalent file with the run's ephemeral
+# SSH public key when --disk-backend image-builder is selected.
+
+[[customizations.user]]
+name = "root"
+ssh-authorized-keys = ["ssh-ed25519 REPLACE_WITH_EPHEMERAL_PUBLIC_KEY fluorite-e2e"]
+
+[[customizations.kernel]]
+append = ["console=ttyS0,115200n8"]

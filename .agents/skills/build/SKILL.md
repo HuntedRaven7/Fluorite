@@ -1,89 +1,100 @@
 ---
 name: build
 description: >-
-  The Containerfile, Justfile, build phases, image pinning, and the example
-  scripts. Use when changing how the image is assembled or activating an
-  example.
+  The Containerfile, Justfile, build phases, RC kernel packaging, NVIDIA
+  compatibility, and pinning. Use when changing how the Fluorite Arch bootc
+  images are assembled.
 ---
 
 # Build
 
 ## The Containerfile
 
-It is the source of truth for image assembly, and it is written to be read. Its
+Single file, `ARG VARIANT=server|server-nvidia|workstation|workstation-nvidia`.
+Base: `archlinux:latest` (rolling, `x86_64`); aarch64 waits on Gems#23. Its
 structure, in order:
 
-1. **Identity** — `ARG IMAGE_NAME`, `IMAGE_VENDOR`, `UBLUE_IMAGE_TAG`, and the
-   `# Name:` comment. The name actually published is the repository name; these
-   are the local fallback and the image metadata.
-2. **Context stage** — `COPY build /build`, `COPY custom /custom`, then the two
-   OCI images into `/oci/common` and `/oci/brew`.
-3. **Base** — the `FROM` line. The only place the base is chosen; the Fedora
-   major, the image name, and the digest all follow from it.
-4. **Phases** — one `RUN` block per script, in the order they are named.
-   [build/README.md](../../../build/README.md) lists them.
-5. **Metadata** — the `LABEL` block, fed by ARGs declared late so a new version
-   or commit only invalidates the label layer.
+1. **Context stage (`ctx`)** — `COPY build`, `COPY custom`, `COPY system_files`
+   from the local tree. No `projectbluefin/common` and no `ublue-os/brew`: all
+   bootc/Homebrew plumbing is installed as pacman packages from Gems.
+2. **Builder stages** —
+   - `kernel-rc`: `makepkg` on `packaging/linux-rc/PKGBUILD` (pinned
+     kernel.org RC tarball + Arch config) → `linux-rc`, `linux-rc-headers`.
+   - `kernel-lts`: `linux-lts` + `zfs-linux-lts` from an isolated AUR builder
+     stage, matched to the exact pinned `linux-lts` build.
+   - `nvidia-build`: `nvidia-open-dkms` compiled against the pinned
+     `linux-lts-headers` / RC kernel headers; only the resulting `.ko` files and
+     userspace from `nvidia-utils`/`nvidia-open` are shipped. No DKMS or
+     compiler toolchain in the final image.
+3. **System stage phases** — one `RUN` per script, in order:
+   `00-setup.sh` (Gems key import, `[gems]` in `/etc/pacman.conf`, pacman DB
+   relocation to `/usr/lib/sysimage`), `10-packages.sh` (exact pins),
+   `20-kernel.sh`, `30-runtime.sh` (bootupd, uupd, Homebrew + brew-proxy,
+   ujust, flatpak), `40-nvidia.sh` (`*-nvidia`), `50-workstation.sh`
+   (`workstation*`: Ly, Umbriel, Quickshell, `xdg-desktop-portal-umbriel`,
+   `mise`), `60-server.sh` (`server*`: docker, nftables, ZFS),
+   `70-initramfs.sh` (dracut `--no-hostonly --reproducible --zstd`),
+   `80-finalize.sh` (`/sysroot`, `/boot`, `/usr/lib/ostree`, `/ostree ->
+   sysroot/ostree`, `/home -> var/home`, `/root -> var/roothome`),
+   `90-cleanup.sh`.
+4. **Lint** — `bootc container lint --fatal-warnings`. An optional `chunkah`
+   rechunking stage sits behind `ENABLE_RECHUNKING`.
 
-Order matters for cache: volatile values go after the expensive layers.
+Order matters for cache: volatile metadata ARGs go after the expensive layers.
 
 ## The Justfile
 
 ```bash
-just build            # build the image
-just build-qcow2      # build a QCOW2 disk image
-just build-iso        # build an installer ISO
-just run-vm-qcow2     # boot the image in a VM
-just test-unit        # run the suite
-just lint             # shellcheck every tracked script
-just check            # verify Justfile syntax
+just build                 # build the image for the selected VARIANT
+just build-qcow2           # build a QCOW2 disk image
+just build-raw             # build a RAW disk image
+just build-iso             # build an installer ISO
+just run-vm-qcow2          # boot the image in a VM
+just test-unit             # contract + template BATS suites
+just lint                  # shellcheck every tracked script
+just check                 # Justfile syntax
+just validate-brewfiles    # Brewfile syntax check
+just validate-flatpaks     # Flatpak preinstall check
+tests/qemu/run-e2e.sh --help   # QEMU E2E harness
 ```
 
-`just --list` has the rest. `IMAGE_NAME` defaults to the value in the Justfile
-and is overridable by the `IMAGE_NAME` environment variable; CI sets that from
-the repository name.
+`just --list` has the rest. Check [AGENTS.md](../../../AGENTS.md) for the
+commit and validation gates before opening a pull request.
 
-`build-iso` gives installed machines a `bootc` origin built from the image's
-`image-info.json` `image-ref` plus the tag you pass, e.g. `just build-iso
-ghcr.io/projectbluefin/finpilot stable`. Never read the channel from the baked
-`image-tag`: CI builds only as `stable-testing` and `:stable` is a digest copy,
-so that value is `stable-testing` even in the stable image.
+## Pinning on Arch
 
-## Pinning
+pacman has no apt-style preferences, so `build/pins.env` is the single
+machine-readable pin source: exact `name=ver-rel` for the kernel, NVIDIA, Gems,
+and Arch packages relevant to each image. Build scripts install exact
+constraints with `pacman -S --needed --noconfirm 'pkg=ver-rel'` and add
+`IgnorePkg`/`IgnoreGroup` entries to `/etc/pacman.conf` so `pacman -Syu` cannot
+silently drift. Renovate proposes pin updates; CI compares `pacman -Q` against
+the pin file (`just check-pins`) and the QEMU E2E harness runs the same
+comparison inside each booted guest.
 
-Every OCI reference is pinned by digest and updated by Renovate: the base image,
-`projectbluefin/common`, `ublue-os/brew`, `bootc-image-builder`, and the GitHub
-Actions. Do not hand-edit a digest; let Renovate propose it.
+`.github/renovate.json` updates pin values and GitHub Actions SHAs; do not
+hand-edit digest pins to get a build through.
 
-Exception: the base image's Fedora major (the final `FROM
-quay.io/fedora-ostree-desktops/silverblue:N` in `Containerfile`) is *not*
-updated by Renovate. The `packageRules` entry in `.github/renovate.json` that
-matches `matchDepNames: ["quay.io/fedora-ostree-desktops/*"]` with
-`matchUpdateTypes: ["major"]` sets `enabled: false`, so *no* major update is
-proposed for that namespace — including an already-released one such as
-44 -> 45. That is deliberate: the namespace also tags unreleased branches, and
-every major rebase is a manual step tied to a known-good validation. Bump the
-tag in `Containerfile` by hand when the next major is released and validated.
+## NVIDIA kernel compatibility
 
-The base image's `FROM` line is the only place the base is chosen, so the Fedora
-major cannot desync the way a hand-maintained `FEDORA_MAJOR_VERSION` ARG could.
-Two readers derive it from that base: `just build` parses the tag for the version
-string, and `00-image-info.sh` reads the base's `os-release` for the image
-metadata.
+Arch's prebuilt `nvidia-open` module is compiled against `core/linux`. It will
+**not** load on `server-nvidia`'s `linux-lts` or `workstation-nvidia`'s RC
+kernel. Always build the kernel module with `nvidia-open-dkms` in the builder
+stage against the pinned kernel headers for that variant, rebuild the initramfs
+with those modules, and verify `modinfo -F vermagic nvidia` equals `uname -r`
+in the QEMU E2E suite. Never add a compiler toolchain or DKMS to the final
+image to "fix" a vermagic mismatch.
 
-`BASE_IMAGE_NAME` has no default in the Containerfile on purpose: a stale default
-like `silverblue` would silently mislabel a CentOS or Hummingbird fork. `just
-build` fills it from the `FROM` line and `00-image-info.sh` hard-fails on an empty
-value, so build through `just`; a bare `podman build .` is unsupported.
+## Build-time and rootfs conventions
 
-## Examples
-
-`build/*.sh.example` are inactive until you activate them: rename the file off
-`.example` and add a `RUN` block after the package phase.
-[build/README.md](../../../build/README.md) has the block to copy.
-
-`50-nvidia.sh.example` pulls `ghcr.io/ublue-os/akmods-nvidia-open` through a
-`skopeo` policy that accepts only images signed by `build/akmods-cosign.pub`, a
-copy of [ublue-os/akmods `cosign.pub`](https://github.com/ublue-os/akmods/blob/main/cosign.pub).
-If upstream rotates that key, update the copy; do not weaken the policy to
-`insecureAcceptAnything` to get a build through.
+- `DBPath` is rewritten to `/usr/lib/sysimage/pacman` so `/var` stays writable
+  and persistent while the package DB lives on the immutable root.
+- `/etc` and `/var` are writable and persistent; `/etc/machine-id` is generated
+  on first boot, and SSH host keys are never baked into the image.
+- Initramfs: `DRACUT_NO_XATTR=1 dracut --force --no-hostonly --reproducible
+  --zstd --kver "$kver" /usr/lib/modules/$kver/initramfs.img`.
+- AUR is avoided except for pinned packages unavailable in `core`/`extra`/Gems
+  (ZFS LTS), built in an isolated builder stage. The RC kernel is packaged in
+  this repository, not taken from AUR.
+- No build tools (`base-devel`, `makepkg`, `yay`, `dkms`, `gcc`) in the final
+  image; CI checks for leaks.
