@@ -65,18 +65,30 @@ if [[ "${1}" == "run" && "${2}" == "list" ]]; then
     printf '{"databaseId":%s,"headSha":"%040d"}' "${runs[i]}" "${runs[i]}"
   done
   printf ']'
+  printf 'list limit=%s ids=%s\n' "${limit}" "${runs[*]}" >>"${STUB_LOG:-/dev/null}"
   exit 0
 fi
 if [[ "${1}" == "run" && "${2}" == "download" ]]; then
-  run_id="${3}"
-  dir="${!#}"
-  artifact=""
-  prev=""
+  run_id="" dir="" artifact="" prev=""
   for arg in "$@"; do
-    if [[ "${prev}" == "--name" ]]; then artifact="${arg}"; fi
+    case "${prev}" in
+      --name) artifact="${arg}" ;;
+      --dir) dir="${arg}" ;;
+    esac
+    case "${arg}" in
+      --name=*) artifact="${arg#--name=}" ;;
+      --dir=*) dir="${arg#--dir=}" ;;
+    esac
     prev="${arg}"
   done
-  [[ "${artifact}" == sbom-* ]] || { echo "unexpected artifact: ${artifact}" >&2; exit 2; }
+  for arg in "${@:3}"; do
+    [[ "${arg}" == -* ]] && continue
+    run_id="${arg}"
+    break
+  done
+  printf 'download run_id=%s artifact=%s dir=%s behavior=%s\n' \
+    "${run_id}" "${artifact}" "${dir}" "${STUB_BEHAVIOR:-}" >>"${STUB_LOG:-/dev/null}"
+  [[ -n "${dir}" && "${artifact}" == sbom-* ]] || { echo "unexpected artifact: ${artifact}" >&2; exit 2; }
   variant="${artifact#sbom-}"
   if [[ "${STUB_BEHAVIOR:-}" == "a-missing" ]]; then
     echo "artifact \"${artifact}\" for run ${run_id} not found" >&2
@@ -95,6 +107,7 @@ if [[ "${1}" == "run" && "${2}" == "download" ]]; then
   else
     digest="sha256:$(printf 'e%.0s' {1..64})"
   fi
+  printf 'wrote %s for %s in %s\n' "${digest}" "${variant}" "${dir}" >>"${STUB_LOG:-/dev/null}"
   mkdir -p "${dir}"
   printf '%s\n' "${digest}" > "${dir}/image-digest"
   printf '{"spdxVersion":"SPDX-2.3","packages":[]}\n' > "${dir}/${variant}.sbom.json"
@@ -150,15 +163,20 @@ setup() {
 	make_skopeo_stub "${bin}"
 
 	local gh_output="${BATS_TEST_TMPDIR}/gh_output"
-	: >"${gh_output}"
-	env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${gh_output}" \
+	local stub_log="${BATS_TEST_TMPDIR}/gh-stub.log"
+	: >"${gh_output}" "${stub_log}"
+	if ! env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${gh_output}" \
 		REPOSITORY="HuntedRaven7/Fluorite" \
 		BUILD_WORKFLOW=build-image.yml BUILD_BRANCH=main \
 		IMAGE="ghcr.io/huntedraven7" STREAM_NAME=stable \
 		SBOM_ARTIFACT=release-digests \
 		DIGESTS_JSON="${DIGESTS_JSON}" \
 		STUB_PROMOTED_DIGEST="${A_SERVER}" \
-		bash "${SCRIPT}"
+		STUB_LOG="${stub_log}" \
+		bash "${SCRIPT}"; then
+		cat "${stub_log}" >&2
+		return 1
+	fi
 
 	[ "$(sed -n 's/^run_id=//p' "${gh_output}")" = "100" ]
 	[ "$(sed -n 's/^digest=//p' "${gh_output}")" = "${A_SERVER}" ]
@@ -196,15 +214,20 @@ setup() {
 	make_skopeo_stub "${bin}"
 
 	local selected="${BATS_TEST_TMPDIR}/selected"
-	: >"${selected}"
-	env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${selected}" \
+	local stub_log="${BATS_TEST_TMPDIR}/gh-stub.log"
+	: >"${selected}" "${stub_log}"
+	if ! env PATH="${bin}:${PATH}" GITHUB_OUTPUT="${selected}" \
 		REPOSITORY="HuntedRaven7/Fluorite" \
 		BUILD_WORKFLOW=build-image.yml BUILD_BRANCH=main \
 		IMAGE="ghcr.io/huntedraven7" STREAM_NAME=stable \
 		SBOM_ARTIFACT=release-digests \
 		DIGESTS_JSON="${DIGESTS_JSON}" \
 		STUB_PROMOTED_DIGEST="${A_SERVER}" \
-		bash "${SCRIPT}"
+		STUB_LOG="${stub_log}" \
+		bash "${SCRIPT}"; then
+		cat "${stub_log}" >&2
+		return 1
+	fi
 	local matched
 	matched="$(sed -n 's/^digest=//p' "${selected}")"
 

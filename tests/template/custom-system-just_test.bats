@@ -91,8 +91,10 @@ teardown() {
     [ "$status" -eq 0 ]
     grep -Fq "install -m 0755 ${WORKDIR}/src/ujust ${WORKDIR}/prefix/bin/ujust" "${CALL_LOG}"
     grep -Fq "${WORKDIR}/prefix/share/fluorite/justfile" "${CALL_LOG}"
-    grep -Fq "${WORKDIR}/prefix/share/fluorite/custom/ujust/server.just" "${CALL_LOG}"
-    grep -Fq "${WORKDIR}/prefix/share/fluorite/custom/ujust/system.just" "${CALL_LOG}"
+    # Recipes are installed into the custom/ujust/ directory, not by full
+    # destination filename.
+    grep -Fq "install -m 0644 ${WORKDIR}/src/server.just ${WORKDIR}/prefix/share/fluorite/custom/ujust/" "${CALL_LOG}"
+    grep -Fq "install -m 0644 ${WORKDIR}/src/system.just ${WORKDIR}/prefix/share/fluorite/custom/ujust/" "${CALL_LOG}"
     grep -Fq "${WORKDIR}/src/ujust" "${CALL_LOG}"
 }
 
