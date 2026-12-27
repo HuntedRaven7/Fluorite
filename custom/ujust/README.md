@@ -1,49 +1,66 @@
-# ujust
+# ujust (Arch port)
 
-Recipes here become the image's `ujust` commands. Every `.just` file in this
-directory tree is concatenated into `/usr/share/ublue-os/just/60-custom.just` at
-build time, and the base `ublue-os-just` package imports that file. The search is
-recursive, so recipes can be grouped into subdirectories by topic.
+Arch has no `ujust` package. Fluorite ships the upstream
+`ublue-os/packages` two-line wrapper adapted for this image:
+
+- `/usr/bin/ujust` (0755) exports `JUST_JUSTFILE=/usr/share/fluorite/justfile`
+  and execs `/usr/bin/just "$@"`.
+- `/usr/share/fluorite/justfile` imports the recipe files installed from
+  `custom/ujust/*.just` into `/usr/share/fluorite/custom/ujust/`.
+
+`install.sh` performs the installation; the Containerfile's shared runtime phase
+calls it for all four variants so `ujust --list` works everywhere.
+`build/60-server.sh` also calls it for `server` and `server-nvidia`.
 
 ## Files
 
-- `custom-apps.just` — Homebrew shortcuts
-- `custom-system.just` — system configuration
+- `ujust` — `/usr/bin/ujust` wrapper
+- `justfile` — system justfile that imports the recipe files below
+- `install.sh` — installs the wrapper, justfile, and recipes
+- `server.just` — `configure-docker`, `configure-firewall`,
+  `configure-nvidia-container-toolkit`
+- `system.just` — `update`
+- `nftables/{ssh-only,docker,closed}.conf` — firewall profiles installed by
+  `build/60-server.sh` into `/usr/share/fluorite/nftables/`; `ssh-only` is also
+  shipped as `/etc/nftables.conf`
+
+## Recipes
+
+- `ujust configure-docker` — creates the `docker` group if missing, adds the
+  invoking user, writes `/etc/docker/daemon.json` with log rotation (and the
+  NVIDIA runtime on `server-nvidia`), and enables `docker.socket` and
+  `docker.service`. Docker is **not** enabled at build time.
+- `ujust configure-firewall <profile>` — validates and installs one of
+  `ssh-only` (default), `docker`, or `closed` to `/etc/nftables.conf` and
+  enables `nftables.service`. Safe to re-run; existing connections survive.
+- `ujust configure-nvidia-container-toolkit` — generates `/etc/cdi/nvidia.yaml`
+  and configures the Docker runtime (`server-nvidia` only).
+- `ujust update` — calls `uupd` (single update path).
 
 ## Writing a recipe
 
 ```just
-# Install the default applications via Homebrew
-[group('Apps')]
-install-default-apps:
+# Update the bootc image through uupd
+[group('System')]
+update:
     #!/usr/bin/env bash
     set -euo pipefail
-    brew bundle --file /usr/share/ublue-os/homebrew/default.Brewfile
+    exec sudo uupd
 ```
 
 - `[group('…')]` puts the recipe in a section of `ujust --list`.
-- Use a bash shebang for anything past one line, and `set -euo pipefail`.
-- Name with a verb prefix: `install-`, `configure-`, `setup-`, `toggle-`, `fix-`.
-- `gum` is installed at build time; use it for prompts, or the `Choose()` and
-  `Confirm()` helpers from `/usr/lib/ujust/ujust.sh`.
-
-## The rules
-
-- **No package installation.** The image is immutable, so `dnf5` and `rpm` do
-  not belong in a recipe. Install software at build time, or point at a
-  Brewfile, a Flatpak, or a container.
-- Recipes run as the invoking user. Escalate with `sudo` or `pkexec` only where
-  the step needs it.
-- Nothing here runs automatically. An image update never rewrites a user's
-  configuration or changes their groups — these recipes are the explicit way to
-  do both.
+- Use a `#!/usr/bin/env bash` shebang with `set -euo pipefail` for anything past
+  one line; keep the body shellcheck-clean.
+- Name with a verb prefix: `configure-`, `install-`, `update`.
+- Recipes run as the invoking user and escalate with `sudo` only for the steps
+  that need root. Ensure `sudo` is installed in the base image.
+- No package installation or automatic execution: the image is immutable, and
+  an image update never rewrites user configuration or group membership.
 
 ## Testing
 
 ```bash
-just --justfile custom/ujust/custom-apps.just --list
-just --justfile custom/ujust/custom-apps.just install-default-apps
+shellcheck custom/ujust/*.sh custom/ujust/ujust
+just --unstable --fmt --check -f custom/ujust/justfile
+for f in custom/ujust/*.just; do just --unstable --fmt --check -f "${f}"; done
 ```
-
-Or build and boot one: `just build && just run-vm-qcow2`, then run `ujust` in the
-VM.
