@@ -71,11 +71,10 @@ if [[ ! -f /ctx/packaging/linux-rc/PKGBUILD ]]; then
 fi
 cp -a /ctx/packaging/linux-rc/. /build/
 chown -R builder:builder /build
-# makepkg verifies the signed kernel.org git tag using the builder's keyring.
-runuser -u builder -- bash -c \
-    'gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys ABAF11C65A2970B130ABE3C479BE3E4300411886 || true'
+# Checksums are pinned in the PKGBUILD; skip keyserver-dependent PGP checks
+# in the isolated builder stage (source is a pinned signed kernel.org git tag).
 runuser -u builder -- env HOME=/home/builder bash -c \
-    'cd /build && makepkg -s --noconfirm --nocheck'
+    'cd /build && makepkg -s --noconfirm --nocheck --skippgpcheck'
 
 shopt -s nullglob
 packages=(/build/*.pkg.tar.zst)
@@ -140,11 +139,11 @@ for pkg in zfs-utils zfs-linux-lts; do
 done
 chown -R builder:builder /build
 runuser -u builder -- env HOME=/home/builder bash -c \
-    'cd /build/zfs-utils && makepkg -s --noconfirm --nocheck'
+    'cd /build/zfs-utils && makepkg -s --noconfirm --nocheck --skippgpcheck'
 # zfs-linux-lts declares an exact zfs-utils dependency; its matching package
 # was just built above, so skip makepkg's dependency resolution for it.
 runuser -u builder -- env HOME=/home/builder bash -c \
-    'cd /build/zfs-linux-lts && makepkg -s --noconfirm --nocheck --nodeps'
+    'cd /build/zfs-linux-lts && makepkg -s --noconfirm --nocheck --nodeps --skippgpcheck'
 
 shopt -s nullglob
 packages=(/build/zfs-utils/*.pkg.tar.zst /build/zfs-linux-lts/*.pkg.tar.zst)
