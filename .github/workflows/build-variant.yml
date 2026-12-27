@@ -48,7 +48,7 @@ on:
         default: "128"
         type: string
     secrets:
-      github_token:
+      build_token:
         description: "GITHUB_TOKEN with packages: write and id-token: write when publishing"
         required: true
     outputs:
@@ -182,7 +182,7 @@ jobs:
         env:
           IMAGE_NAME: ${{ inputs.variant }}
           IMAGE_VENDOR: ${{ github.repository_owner }}
-          GITHUB_TOKEN: ${{ secrets.github_token }}
+          GITHUB_TOKEN: ${{ secrets.build_token }}
         run: |
           set -euo pipefail
           sudo -E "$(command -v just)" build "${VARIANT}" "${STREAM}"
@@ -436,7 +436,7 @@ jobs:
           image-name: ${{ inputs.variant }}
           tags: ${{ steps.branch-tags.outputs.tags }}
           default-tag: ${{ steps.branch-tags.outputs.default-tag }}
-          github-token: ${{ secrets.github_token }}
+          github-token: ${{ secrets.build_token }}
 
       - name: Write digest files
         id: digest-files
@@ -471,7 +471,7 @@ jobs:
           generate-sbom: false
           push-attestation: true
           certificate-identity-regexp: https://github.com/${{ github.repository }}/.github/workflows/
-          github-token: ${{ secrets.github_token }}
+          github-token: ${{ secrets.build_token }}
 
       - name: Verify keyless signature
         if: inputs.sign_image == true

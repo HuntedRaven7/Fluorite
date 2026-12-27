@@ -55,7 +55,7 @@ jobs:
       enable_rechunking: ${{ vars.ENABLE_RECHUNKING == 'true' }}
       rechunk_max_layers: ${{ vars.RECHUNK_MAX_LAYERS || '128' }}
     secrets:
-      github_token: ${{ secrets.GITHUB_TOKEN }}
+      build_token: ${{ secrets.GITHUB_TOKEN }}
 
   # Collect the four signed digests into one immutable set. Promotion and the
   # release both resolve digests from this artifact, so a variant that failed,
