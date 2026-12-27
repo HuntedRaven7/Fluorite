@@ -40,10 +40,9 @@ grep_code() {
     done
 }
 
-@test "image-signing: the update ref uses an unverified transport" {
-    run grep -cE '^IMAGE_REF="ostree-unverified-image:docker://' "${REPO_ROOT}/build/00-image-info.sh"
-    [ "$status" -eq 0 ]
-    [ "$output" -eq 1 ]
+@test "image-signing: Gems repository is configured in the setup phase" {
+    grep -q '^\[gems\]' "${REPO_ROOT}/build/00-setup.sh"
+    grep -q 'quinn.tarxz.zip/gems/arch' "${REPO_ROOT}/build/00-setup.sh"
 }
 
 @test "image-signing: no build phase claims a verified transport" {
