@@ -1,6 +1,12 @@
-# Hadolint configuration for Containerfile
+# Hadolint configuration for the Arch bootc Containerfile
 # https://github.com/hadolint/hadolint
 ignored:
-  - DL3006 # Commented-out alternative FROM lines use ARG interpolation
-  - DL3059 # Multiple consecutive RUN instructions — intentional design
+  - DL3006 # Stage references / ARG interpolation in FROM lines
+  - DL3007 # archlinux:latest is the rolling base managed by Renovate
+  - DL3059 # Multiple consecutive RUN instructions — intentional one per phase
   - SC2312 # Consider invoking this command separately — style preference
+  # The Containerfile RUN heredocs each begin with #!/usr/bin/env bash and
+  # `set -euo pipefail`; hadolint's POSIX sh parser flags bashisms and pipes.
+  - SC3010 # [[ ]] is valid in the heredoc's bash interpreter
+  - SC3054 # bash arrays are valid in the heredoc's bash interpreter
+  - DL4006 # pipefail is already set in every heredoc

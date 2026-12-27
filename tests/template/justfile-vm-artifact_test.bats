@@ -87,9 +87,9 @@ recipe_body() {
 	done
 }
 
-@test "vm-artifact: resolves every type the build and rebuild recipes pass to the bib recipes" {
+@test "vm-artifact: resolves every type the build recipes pass to the bib recipes" {
 	local types
-	types="$(grep -Eo '_(re)?build-bib target_image tag "[a-z0-9]+"' "${REPO_ROOT}/Justfile" |
+	types="$(grep -Eo '_build-bib variant tag "[a-z0-9]+"' "${REPO_ROOT}/Justfile" |
 		sed -E 's/.*"([a-z0-9]+)"/\1/' | sort -u)"
 	[ -n "${types}" ]
 
@@ -105,7 +105,7 @@ recipe_body() {
 
 @test "vm-artifact: resolves every type the run-vm recipes pass to _run-vm" {
 	local types
-	types="$(grep -Eo '\(_run-vm target_image tag "[a-z0-9]+"\)' "${REPO_ROOT}/Justfile" |
+	types="$(grep -Eo '\(_run-vm variant tag "[a-z0-9]+"\)' "${REPO_ROOT}/Justfile" |
 		sed -E 's/.*"([a-z0-9]+)".*/\1/' | sort -u)"
 	[ -n "${types}" ]
 
@@ -122,8 +122,8 @@ recipe_body() {
 @test "bib callers pair the ISO type with iso/iso.toml and disk types with iso/disk.toml" {
 	local line type config seen=0
 	while read -r line; do
-		type="$(sed -E 's/.*_(re)?build-bib target_image tag "([a-z0-9]+)".*/\2/' <<<"${line}")"
-		config="$(sed -E 's/.*_(re)?build-bib target_image tag "[a-z0-9]+" "([^"]+)".*/\2/' <<<"${line}")"
+		type="$(sed -E 's/.*_build-bib variant tag "([a-z0-9]+)".*/\1/' <<<"${line}")"
+		config="$(sed -E 's/.*_build-bib variant tag "[a-z0-9]+" "([^"]+)".*/\1/' <<<"${line}")"
 		seen=$((seen + 1))
 
 		if [[ "${type}" == "iso" ]]; then
@@ -132,10 +132,10 @@ recipe_body() {
 			[ "${config}" = "iso/disk.toml" ]
 		fi
 		[ -f "${REPO_ROOT}/${config}" ]
-	done < <(grep -E '_(re)?build-bib target_image tag "[a-z0-9]+" "[^"]+"' "${REPO_ROOT}/Justfile")
+	done < <(grep -E '_build-bib variant tag "[a-z0-9]+" "[^"]+"' "${REPO_ROOT}/Justfile")
 
-	# qcow2, raw and iso, for both build-* and rebuild-*.
-	[ "${seen}" -ge 6 ]
+	# qcow2, raw and iso.
+	[ "${seen}" -ge 3 ]
 }
 
 @test "_run-vm-container handles exactly the types vm-artifact resolves" {

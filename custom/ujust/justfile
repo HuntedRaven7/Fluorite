@@ -1,0 +1,5 @@
+# vim: set ft=make :
+# Fluorite system justfile, installed at /usr/share/fluorite/justfile.
+# Imported recipe files live in /usr/share/fluorite/custom/ujust/.
+import '/usr/share/fluorite/custom/ujust/server.just'
+import '/usr/share/fluorite/custom/ujust/system.just'

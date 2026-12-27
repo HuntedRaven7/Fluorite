@@ -11,8 +11,7 @@ on:
       - ".github/workflows/renovate.yml"
       - ".github/workflows/validate-renovate.yml"
 
-permissions:
-  {}
+permissions: {}
 
 jobs:
   validate:

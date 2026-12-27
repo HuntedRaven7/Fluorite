@@ -1,12 +1,21 @@
 # Flatpak preinstall
 
 Declarations here are copied into the image at `/usr/share/flatpak/preinstall.d/`
-and read on first boot by `flatpak-preinstall.service`, which installs each app
-from Flathub. Nothing is embedded in the image or the ISO.
+by `build/30-runtime.sh` and consumed **optionally on first boot** by
+`preinstall-flatpaks.service`, following Tartaria's pattern. Nothing is
+embedded in the image or the ISO: `flatpak preinstall -y` runs once in a
+`dbus-run-session`, installs each app from Flathub, then disables and masks
+both itself and `enable-flathub-repo.service` so subsequent boots do no work.
+
+**Choice:** enabled on `workstation` and `workstation-nvidia` (there is a
+desktop session and `uupd`'s flatpak module is enabled), disabled on `server`
+and `server-nvidia` (no desktop, `uupd`'s flatpak module disabled). Server
+images still ship the declarations and unit so a local admin can opt in with
+`systemctl enable enable-flathub-repo.service preinstall-flatpaks.service`.
 
 ## Files
 
-- `default.preinstall` — the apps installed on first boot
+- `default.preinstall` — workstation apps installed on first boot
 
 ## Format
 
@@ -30,20 +39,17 @@ Two gotchas:
 
 ## Adding one
 
-Append a section to `default.preinstall`, or add another `.preinstall` file. Find
-the ID with `flatpak search`, or on [Flathub](https://flathub.org/).
+Append a section to `default.preinstall`, or add another `.preinstall` file.
+Find the ID with `flatpak search`, or on [Flathub](https://flathub.org/).
 
 ## First boot
 
-The Flathub remote comes from `/etc/flatpak/remotes.d/flathub.flatpakrepo`, which
-the build fetches and checks against the sha256 pinned in `build/10-overlay.sh`
-(the descriptor carries the `Url=` and `GPGKey=` every Flatpak is verified
-against), so there is nothing to add by hand. `tests/fixtures/flathub.flatpakrepo`
-is the pinned copy, and `build/validate-flatpaks.sh` adds the remote from it
-rather than the live URL; refresh the fixture and the sha256 together if Flathub
-ever rotates it.
+Arch's `flatpak` package ships the trusted Flathub descriptor at
+`/usr/share/flatpak/remotes.d/flathub.flatpakrepo` (`Url=` and `GPGKey=`), which
+`enable-flathub-repo.service` adds to the system installation before
+`preinstall-flatpaks.service` runs. `tests/fixtures/flathub.flatpakrepo` is
+the pinned copy used by `build/validate-flatpaks.sh`.
 
-`flatpak-preinstall.service` needs the network. When it cannot reach Flathub it
-logs a warning, installs nothing, and **still exits successfully**, so it does
-not retry that boot. If the first boot happened before Wi-Fi was configured,
-reboot once you are online and it will install.
+`preinstall-flatpaks.service` needs the network. When it cannot reach Flathub
+it retries a few times and eventually installs nothing, so if the first boot
+happened before Wi-Fi was configured, reboot once you are online.

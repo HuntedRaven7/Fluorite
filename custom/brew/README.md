@@ -1,16 +1,32 @@
 # Homebrew
 
-Brewfiles declared here are copied into the image at
-`/usr/share/ublue-os/homebrew/`. Users install them after boot; nothing is
-installed at build time.
+Fluorite consumes `homebrew` and `brew-proxy` directly from the Gems Arch
+`[gems]` repository (`https://quinn.tarxz.zip/gems/arch`); there are no
+`ghcr.io/ublue-os/brew` OCI layers and no `projectbluefin/common` shared layer.
+Nothing is installed at build time: the `[gems]` package ships
+`/usr/share/homebrew.tar.zst`, which `brew-setup.service` unpacks on first boot
+to `/home/linuxbrew/.linuxbrew`. Because the rootfs layout symlinks
+`/home -> var/home`, that prefix lives on persistent `/var/home` and survives
+upgrades.
+
+`brew-proxy-setup.service` then replaces `/home/linuxbrew/.linuxbrew/bin/brew`
+with a D-Bus dispatch shim and gives `/home/linuxbrew` to the `linuxbrew`
+sysusers account. `brew-proxy-fix-ownership.service` repairs ownership if an
+update shifts UIDs. Authorized active local users reach the D-Bus-activated
+`brew-proxy-daemon.service` through polkit; the image's
+`/usr/share/polkit-1/rules.d/55-fluorite-brew-proxy.rules` lets users in
+`wheel` run `ujust install-default-apps` without an interactive polkit agent.
+Set `NO_BREW_PROXY=1` to bypass the proxy. `uupd` drives automatic brew
+updates as the `linuxbrew` user; the homebrew preset's own update/upgrade
+timers stay disabled so there is only one updater.
 
 ## Files
 
-- `default.Brewfile` — the essential CLI tools
-- `development.Brewfile` — the development stack
+- `default.Brewfile` — everyday CLI tools
+- `development.Brewfile` — opt-in development formulae
 
-The image also ships `/usr/share/ublue-os/homebrew/fonts.Brewfile`, a curated
-font set from Common's shared layer, so this directory does not need its own.
+Brewfiles are installed into `/usr/share/fluorite/homebrew/` and mirrored to
+`/usr/share/ublue-os/homebrew/` for `ujust` recipes.
 
 ## Adding one
 
@@ -26,7 +42,7 @@ A Brewfile is a Ruby DSL with three kinds of entry:
 tap "homebrew/cask"           # add a third-party repository
 brew "bat"                    # a formula: a CLI tool
 brew "eza"
-cask "font-jetbrains-mono"    # a cask: a macOS-style package
+cask "font-jetbrains-mono"    # a cask: mostly macOS-only; few Linux casks
 ```
 
 - `tap` comes before anything that needs it.
@@ -41,15 +57,14 @@ pre-commit hook calls the same script.
 ## Using them
 
 ```bash
-brew bundle --file /usr/share/ublue-os/homebrew/default.Brewfile
+brew bundle --file /usr/share/fluorite/homebrew/default.Brewfile
 ```
 
-or, on an image built from this template:
+or:
 
 ```bash
 ujust install-default-apps
 ujust install-dev-tools
 ```
 
-Homebrew itself is pre-staged at build time and unpacked on first boot by
-`brew-setup.service`.
+`mise` is workstation-only and comes from Arch `extra` (#8), not Homebrew.

@@ -1,19 +1,28 @@
 ---
 name: onboarding
 description: >-
-  Bootstrap a new image from this template: rename the project, enable
-  Actions and Renovate, protect the branch, and reach a first green build.
-  Use when forking the template or when setup has stalled.
+  Bootstrap the Fluorite Arch bootc repository: enable Actions and Renovate,
+  protect the branches, create the labels, and reach a first green build across
+  all four variants. Use when setting up a fork or when setup has stalled.
 ---
 
 # Onboarding
 
-Take a fresh fork from "Use this template" to a green build on `main`.
+Take the `HuntedRaven7/Fluorite` repository from a fresh clone/fork to green
+static gates, QEMU E2E, and a pushed `:stable-testing` image on `main`.
 
 Every step has two routes: a `gh` command and a by-hand walkthrough through the
 GitHub website (or `git`). They do the same thing, so use whichever suits you —
 the by-hand route is written for someone who has never opened these settings
 before. Substitute your own `{owner}/{repo}` throughout.
+
+**Architecture first:** read the
+[overview](../overview/SKILL.md) and
+[docs/arch-bootc-plan.md](../../../docs/arch-bootc-plan.md). Fluorite builds
+four Arch Linux bootc variants (`server`, `server-nvidia`, `workstation`,
+`workstation-nvidia`) on `x86_64`; aarch64 waits on
+[Gems#23](https://github.com/HuntedRaven7/Gems/issues/23). Image references are
+`ghcr.io/huntedraven7/<variant>:<stream>`.
 
 ## Before you start
 
@@ -25,11 +34,17 @@ before. Substitute your own `{owner}/{repo}` throughout.
   profile picture, top right. They look similar; check the sidebar heading.
 - Only step 5 has no shortcut, because only you can mint a personal access
   token.
+- Agents: see [AGENTS.md](../../../AGENTS.md) — humans triage and approve;
+  agents work only on assigned or `3-clanker-queue` issues, confirm before
+  pushing, and end commits with `Assisted-by: <Model> via <Tool>`.
 
-## 1. Rename the project
+## 1. Check project identity
 
-See the Quick start in [README.md](../../../README.md#quick-start). Three identity
-sites, and `just test-contract` fails when they disagree.
+`HuntedRaven7/Fluorite` is the settled identity (replacing `finpilot`). Check
+the Containerfile `ARG IMAGE_NAME`, the Justfile `IMAGE_NAME` default,
+`artifacthub-repo.yml`'s `repositoryID`, and the workflow image names agree;
+`just test-contract` fails when they disagree. The four published image tags
+keep their short names — no `debian-bootc` prefix.
 
 ## 2. Enable Actions
 
@@ -46,7 +61,8 @@ Without this no workflow runs at all, including the first build.
 
 ## 3. Allow auto-merge
 
-Renovate merges low-risk updates on its own, and it cannot without this.
+Renovate merges low-risk pin and action updates on its own, and it cannot
+without this.
 
 - **`gh`** — `gh api -X PATCH repos/{owner}/{repo} -F allow_auto_merge=true`
 - **By hand:**
@@ -55,8 +71,7 @@ Renovate merges low-risk updates on its own, and it cannot without this.
   3. Scroll down to **Pull Requests**.
   4. Tick **Allow auto-merge**. This section has no Save button; it applies
      immediately.
-  5. **Automatically delete head branches** is optional. The template does not
-     depend on it.
+  5. **Automatically delete head branches** is optional.
 
 ## 4. Workflow permissions
 
@@ -87,10 +102,10 @@ a skip and the run stays green; nothing else in the image depends on it.
 2. In the left sidebar, click **Developer settings**.
 3. Under **Personal access tokens**, click **Tokens (classic)**.
 4. Click **Generate new token**, then **Generate new token (classic)**.
-5. Give it a **Note**, for example `renovate-your-repo`.
-6. Set an **Expiration**. The default is 30 days. When it lapses, Renovate stops
-   opening pull requests until you replace the secret, so pick a date you will
-   notice.
+5. Give it a **Note**, for example `renovate-fluorite`.
+6. Set an **Expiration**. The default is 30 days. When it lapses, Renovate
+   stops opening pull requests until you replace the secret, so pick a date you
+   will notice.
 7. Under **Select scopes**, tick:
 
    - **`repo`** — read and write the repository
@@ -117,8 +132,8 @@ a skip and the run stays green; nothing else in the image depends on it.
 
 ## 6. Create `stable`
 
-Promotion opens a pull request *into* `stable`, so the branch has to exist before
-the first promotion can run. Create it from `main`.
+Promotion opens a pull request *into* `stable`, so the branch has to exist
+before the first promotion can run. Create it from `main`.
 
 - **`git`** — from a clone: `git push origin main:stable`
 - **`gh`** — `gh api -X POST repos/{owner}/{repo}/git/refs -f ref=refs/heads/stable -f sha="$(gh api repos/{owner}/{repo}/git/ref/heads/main --jq .object.sha)"`
@@ -133,15 +148,15 @@ Never commit to `stable` directly. It only ever receives the promotion.
 
 ## 7. Protect `main`
 
-Require the `validate` check, so nothing lands without passing shellcheck and
-hadolint.
+Require `validate` and the QEMU E2E check names so nothing lands without static
+gates and boot testing.
 
 - **`gh`**:
 
   ```bash
   gh api -X PUT repos/{owner}/{repo}/branches/main/protection --input - <<'JSON'
   {
-    "required_status_checks": {"strict": false, "contexts": ["validate"]},
+    "required_status_checks": {"strict": false, "contexts": ["validate", "<qemu-e2e-check>"]},
     "enforce_admins": false,
     "required_pull_request_reviews": null,
     "restrictions": null
@@ -155,17 +170,17 @@ hadolint.
      rule**.
   3. **Branch name pattern**: `main`.
   4. Tick **Require status checks to pass before merging**.
-  5. In the search box, type `validate` and select the **validate** check. It
-     must be exactly `validate`. A check that has never run does not appear in
-     the list — push something first if it is missing.
-  6. **Require a pull request before merging** is optional. The template's
+  5. In the search box, select `validate` (exactly that name) and the QEMU E2E
+     check once it has appeared at least once. A check that has never run does
+     not appear in the list — push something first if it is missing.
+  6. **Require a pull request before merging** is optional. The repository's
      convention is that `main` takes no direct pushes, but the setting is what
      enforces it.
   7. Click **Create**, or **Save changes**.
 
 ## 8. Protect `stable`
 
-The same check, and **zero** required approvals so promotion merges the moment
+The same checks, and **zero** required approvals so promotion merges the moment
 checks pass.
 
 - **`gh`** — the same call against `stable`, with:
@@ -177,8 +192,8 @@ checks pass.
 - **By hand:**
   1. **Settings → Branches → Add branch protection rule**.
   2. Pattern: `stable`.
-  3. Tick **Require status checks to pass before merging** and select
-     `validate`.
+  3. Tick **Require status checks to pass before merging** and select `validate`
+     and the QEMU E2E check.
   4. Tick **Require a pull request before merging**, then set **Required
      approvals** to **0**. Zero is deliberate — with one or more, every
      promotion waits for a human.
@@ -222,17 +237,16 @@ Promotion is a squash PR, so the branch should accept nothing else.
 
 ## 10. Create the labels
 
-The release gate applies `release/ready` and `release/blocked`, and the shared
-label workflow uses the lifecycle set. When a label is missing, the step that
-applies it fails, and the failure is easy to miss.
+The release gate applies `release/ready` and `release/blocked`, and the
+lifecycle workflow uses the shared label set. When a label is missing, the step
+that applies it fails, and the failure is easy to miss.
 
 - **`gh`** — one call per label:
   `gh label create <name> --repo {owner}/{repo} --color <hex> --force`
   (`--force` updates a label that already exists, so the block is safe to
   re-run.)
 - **By hand** — **Issues → Labels → New label**, then name, colour, and
-  description, one at a time. Twelve labels is tedious; the `gh` route is worth
-  it here even if you did everything else by hand.
+  description, one at a time. The `gh` route is worth it here.
 
 Required:
 
@@ -277,24 +291,24 @@ gh api repos/{owner}/{repo}/rulesets --jq '.[].name'
 gh secret list --repo {owner}/{repo}
 ```
 
-Done when `main` and `stable` both exist and both require `validate`, the squash
-ruleset is active, `RENOVATE_TOKEN` is set, and a push to `main` produces a
-green `Build and Push Image` run and a `:stable-testing` image. Every push to
-`main` builds, documentation-only ones included.
+Done when `main` and `stable` both exist and both require `validate` plus QEMU
+E2E, the squash ruleset is active, `RENOVATE_TOKEN` is set, `build/pins.env`
+matches `pacman -Q` in every variant, and a push to `main` produces green builds
+for all four `:stable-testing` images. Every push to `main` builds,
+documentation-only ones included.
 
 ## Failure modes
 
 - **The first build never starts** — Actions were never enabled (step 2).
-- **`validate` is not offered as a check** — it has never run. Open a
-  pull request against `main` and try again.
+- **`validate` is not offered as a check** — it has never run. Open a pull
+  request against `main` and try again.
 - **Renovate opens no pull requests** — the token is missing, expired, or lacks
   the `workflow` scope (step 5).
 - **The promotion PR never opens** — `stable` does not exist (step 6), or the
   weekly Tuesday window has not come yet: run Promote main to stable from the
   Actions tab to open one now.
-- **The promotion PR cannot merge** — `stable` requires an approval, or the
-  check name is not exactly `validate` (steps 7–8).
-- **The promotion PR is merged by hand** — expected on a personal repository. A
-  merge queue needs an organization, so enrollment is off.
-- **The release gate reports `release/blocked`** — the labels in step 10 are
-  missing, or the candidate image is unsigned.
+- **The promotion PR cannot merge** — `stable` requires an approval, the check
+  name is not exactly `validate`, or QEMU E2E failed for a variant (steps 7–8).
+- **QEMU E2E is slow or hangs** — `/dev/kvm` is unavailable and QEMU fell back
+  to TCG; see [troubleshooting](../troubleshooting/SKILL.md).
+- **aarch64 builds are missing** — expected until Gems#23 lands; x86_64 only.
