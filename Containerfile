@@ -108,7 +108,9 @@ pin_value() {
         while IFS= read -r line || [[ -n "${line}" ]]; do
             line="${line%%#*}"
             if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
-                [[ "${BASH_REMATCH[2]}" == "${key}" ]] && printf '%s\n' "${BASH_REMATCH[3]}"
+                if [[ "${BASH_REMATCH[2]}" == "${key}" ]]; then
+                    printf '%s\n' "${BASH_REMATCH[3]}"
+                fi
             fi
         done < "${file}"
     done
@@ -166,7 +168,9 @@ pin_value() {
         while IFS= read -r line || [[ -n "${line}" ]]; do
             line="${line%%#*}"
             if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
-                [[ "${BASH_REMATCH[2]}" == "${key}" ]] && printf '%s\n' "${BASH_REMATCH[3]}"
+                if [[ "${BASH_REMATCH[2]}" == "${key}" ]]; then
+                    printf '%s\n' "${BASH_REMATCH[3]}"
+                fi
             fi
         done < "${file}"
     done
