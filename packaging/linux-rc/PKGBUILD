@@ -1,0 +1,226 @@
+# Maintainer: Fluorite maintainers <https://github.com/HuntedRaven7/Fluorite>
+# Adapted from Arch Linux's official linux PKGBUILD (GPL-2.0-only) for Fluorite's
+# pinned x86_64 mainline RC kernel. Built in an isolated makepkg builder stage;
+# base-devel, makepkg and this PKGBUILD never enter the final bootc image.
+#
+# Pinned source and verification:
+#   * Upstream: Linux v7.4-rc7 from kernel.org's git tree, pinned to the signed
+#     tag v7.4-rc7. `?signed` + validpgpkeys verifies Linus Torvalds' PGP tag
+#     signature, so the exact RC tree is authenticated without trusting a
+#     mutable mirror. kernel.org RC cgit snapshot tarballs have no published
+#     sha256sums entry and no detached .sign file, so a tarball URL alone could
+#     not be checksum-verified; the signed tagged tree is the same source.
+#   * Config: Arch Linux config.x86_64 pinned to GitLab commit
+#     a182b96a8ce7a276718f3b466d5e3ec542c7a828 with a fixed sha256.
+#   * No checksums need to be filled at build time.
+
+pkgbase=linux-rc
+pkgver=7.4rc7
+pkgrel=1
+pkgdesc='Fluorite pinned Linux mainline release candidate kernel and modules'
+url='https://www.kernel.org/'
+arch=(x86_64)
+license=(GPL-2.0-only)
+options=(!debug !strip)
+
+_upstream=7.4-rc7
+_srcname="linux-${_upstream}"
+_arch_config_commit=a182b96a8ce7a276718f3b466d5e3ec542c7a828
+_arch_config_sha256=8e739a0709bb257d9b6fc5311d314417c80ffb54b493ea9986f27865cfe15a23
+
+makedepends=(
+  bc
+  binutils
+  cpio
+  gettext
+  git
+  glibc
+  libelf
+  libgcc
+  openssl
+  pahole
+  perl
+  python
+  rust
+  rust-bindgen
+  rust-src
+  tar
+  xxhash
+  xz
+  zlib
+  zstd
+)
+
+source=(
+  "${_srcname}::git+https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git?signed#tag=v${_upstream}"
+  "https://gitlab.archlinux.org/archlinux/packaging/packages/linux/-/raw/${_arch_config_commit}/config.x86_64"
+)
+validpgpkeys=(
+  ABAF11C65A2970B130ABE3C479BE3E4300411886  # Linus Torvalds
+)
+sha256sums=(
+  'SKIP'                  # signed git tag v7.4-rc7
+  "${_arch_config_sha256}" # pinned Arch config.x86_64
+)
+
+export KBUILD_BUILD_HOST=fluorite
+export KBUILD_BUILD_USER="${pkgbase}"
+if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+  export KBUILD_BUILD_TIMESTAMP="$(date -Ru -d "@${SOURCE_DATE_EPOCH}")"
+else
+  export KBUILD_BUILD_TIMESTAMP="$(date -Ru)"
+fi
+
+_make() {
+  test -s version
+  make KERNELRELEASE="$(<version)" "$@"
+}
+
+prepare() {
+  cd "${srcdir}/${_srcname}" || return 1
+
+  echo "Setting version..."
+  printf -- '-%s\n' "${pkgrel}" > localversion.10-pkgrel
+  printf -- '-%s\n' "${pkgbase#linux}" > localversion.20-pkgname
+  make defconfig
+  make -s kernelrelease > version
+  make mrproper
+
+  echo "Setting config..."
+  cp "${srcdir}/config.x86_64" .config
+  _make olddefconfig
+
+  echo "Prepared ${pkgbase} version $(<version)"
+}
+
+build() {
+  cd "${srcdir}/${_srcname}" || return 1
+  _make all
+}
+
+_package_kernel() {
+  pkgdesc='The Fluorite pinned Linux RC kernel and modules'
+  depends=(
+    coreutils
+    initramfs
+    kmod
+  )
+  optdepends=(
+    'wireless-regdb: to set the correct wireless channels of your country'
+    'linux-firmware: firmware images needed for some devices'
+  )
+  provides=(
+    KSMBD-MODULE
+    VIRTUALBOX-GUEST-MODULES
+    WIREGUARD-MODULE
+  )
+  replaces=(
+    virtualbox-guest-modules-arch
+    wireguard-arch
+  )
+
+  cd "${srcdir}/${_srcname}" || return 1
+  local modulesdir="${pkgdir}/usr/lib/modules/$(<version)"
+
+  echo "Installing boot image..."
+  install -Dm644 "$(_make -s image_name)" "${modulesdir}/vmlinuz"
+
+  # Used by dracut/mkinitcpio to name the kernel.
+  printf '%s\n' "${pkgbase}" | install -Dm644 /dev/stdin "${modulesdir}/pkgbase"
+
+  echo "Installing modules..."
+  _make INSTALL_MOD_PATH="${pkgdir}/usr" INSTALL_MOD_STRIP=1 \
+    DEPMOD=/doesnt/exist modules_install  # depmod is run by build/20-kernel.sh
+
+  # Remove build and source links so the image stays self-contained.
+  rm -f "${modulesdir}/source" "${modulesdir}/build"
+}
+
+_package_headers() {
+  pkgdesc='Headers and scripts for building modules for the Fluorite pinned Linux RC kernel'
+  depends=(pahole)
+  provides=(LINUX-HEADERS)
+
+  cd "${srcdir}/${_srcname}" || return 1
+  local builddir="${pkgdir}/usr/lib/modules/$(<version)/build"
+
+  echo "Installing build files..."
+  install -Dt "${builddir}" -m644 .config Makefile Module.symvers System.map \
+    localversion.* version vmlinux
+  install -Dt "${builddir}/kernel" -m644 kernel/Makefile
+  install -Dt "${builddir}/arch/x86" -m644 arch/x86/Makefile
+  cp -t "${builddir}" -a scripts
+
+  # Required when STACK_VALIDATION / DEBUG_INFO_BTF_MODULES are enabled.
+  install -Dt "${builddir}/tools/objtool" tools/objtool/objtool
+  install -Dt "${builddir}/tools/bpf/resolve_btfids" tools/bpf/resolve_btfids/resolve_btfids
+
+  echo "Installing headers..."
+  cp -t "${builddir}" -a include
+  cp -t "${builddir}/arch/x86" -a arch/x86/include
+  install -Dt "${builddir}/arch/x86/kernel" -m644 arch/x86/kernel/asm-offsets.s
+
+  install -Dt "${builddir}/drivers/md" -m644 drivers/md/*.h
+  install -Dt "${builddir}/net/mac80211" -m644 net/mac80211/*.h
+  install -Dt "${builddir}/drivers/media/i2c" -m644 drivers/media/i2c/msp3400-driver.h
+  install -Dt "${builddir}/drivers/media/usb/dvb-usb" -m644 drivers/media/usb/dvb-usb/*.h
+  install -Dt "${builddir}/drivers/media/dvb-frontends" -m644 drivers/media/dvb-frontends/*.h
+  install -Dt "${builddir}/drivers/media/tuners" -m644 drivers/media/tuners/*.h
+  install -Dt "${builddir}/drivers/iio/common/hid-sensors" -m644 drivers/iio/common/hid-sensors/*.h
+
+  echo "Installing Kconfig files..."
+  find . -name 'Kconfig*' -exec install -Dm644 {} "${builddir}/{}" \;
+
+  echo "Removing unneeded architectures..."
+  local arch
+  for arch in "${builddir}"/arch/*/; do
+    [[ "${arch}" == */x86/ ]] && continue
+    rm -r "${arch}"
+  done
+
+  echo "Removing documentation..."
+  rm -r "${builddir}/Documentation"
+
+  echo "Removing broken symlinks..."
+  find -L "${builddir}" -type l -printf 'Removing %P\n' -delete
+
+  echo "Removing loose objects..."
+  find "${builddir}" -type f -name '*.o' -printf 'Removing %P\n' -delete
+
+  echo "Stripping build tools..."
+  local file
+  while read -rd '' file; do
+    case "$(file -Sib "${file}")" in
+      application/x-sharedlib\;*)      # Libraries (.so)
+        strip -v "${STRIP_SHARED}" "${file}" ;;
+      application/x-archive\;*)        # Libraries (.a)
+        strip -v "${STRIP_STATIC}" "${file}" ;;
+      application/x-executable\;*)     # Binaries
+        strip -v "${STRIP_BINARIES}" "${file}" ;;
+      application/x-pie-executable\;*) # Relocatable binaries
+        strip -v "${STRIP_SHARED}" "${file}" ;;
+    esac
+  done < <(find "${builddir}" -type f -perm -u+x ! -name vmlinux -print0)
+
+  echo "Stripping vmlinux..."
+  strip -v "${STRIP_STATIC}" "${builddir}/vmlinux"
+
+  echo "Adding symlink..."
+  install -d "${pkgdir}/usr/src"
+  ln -sr "${builddir}" "${pkgdir}/usr/src/${pkgbase}"
+}
+
+pkgname=(
+  "${pkgbase}"
+  "${pkgbase}-headers"
+)
+
+package_linux-rc() {
+  _package_kernel
+}
+
+package_linux-rc-headers() {
+  _package_headers
+}
+
+# vim:set ts=8 sts=2 sw=2 et:
