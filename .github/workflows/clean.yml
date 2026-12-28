@@ -19,7 +19,7 @@ jobs:
       packages: write
     steps:
       - name: Cleanup old images
-        uses: projectbluefin/actions/bootc-build/ghcr-cleanup@92445db63e79c0251cb9b8d299916248b2398450 # v1
+        uses: projectbluefin/actions/bootc-build/ghcr-cleanup@07da70455cbb5eb9381195889fe9a95b1f141973 # v1
         with:
           packages: server,server-nvidia,workstation,workstation-nvidia
           older-than: 90 days
