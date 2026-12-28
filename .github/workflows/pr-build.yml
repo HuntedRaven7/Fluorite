@@ -14,8 +14,10 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: read
   id-token: write
+  packages: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -41,4 +43,4 @@ jobs:
       run_e2e: true
       enable_rechunking: false
     secrets:
-      github_token: ${{ secrets.GITHUB_TOKEN }}
+      build_token: ${{ secrets.GITHUB_TOKEN }}

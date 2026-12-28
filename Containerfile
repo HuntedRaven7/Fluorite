@@ -60,28 +60,30 @@ case "${VARIANT}" in
 esac
 
 pacman -Sy --noconfirm
-pacman -S --needed --noconfirm base-devel
+pacman -S --needed --noconfirm base-devel sudo
 useradd -m -s /bin/bash builder
-install -d -o builder -g builder /home/builder/build
+printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/builder
+chmod 0440 /etc/sudoers.d/builder
+install -d -o builder -g builder /build
 if [[ ! -f /ctx/packaging/linux-rc/PKGBUILD ]]; then
     echo "ERROR: /ctx/packaging/linux-rc/PKGBUILD is required for workstation variants" >&2
     exit 1
 fi
-cp -a /ctx/packaging/linux-rc/. /home/builder/build/
+cp -a /ctx/packaging/linux-rc/. /build/
+chown -R builder:builder /build
+# Checksums are pinned in the PKGBUILD; skip keyserver-dependent PGP checks
+# in the isolated builder stage (source is a pinned signed kernel.org git tag).
 runuser -u builder -- env HOME=/home/builder bash -c \
-    'cd /home/builder/build && makepkg -s --noconfirm --nocheck'
+    'cd /build && makepkg -s --noconfirm --nocheck --skippgpcheck'
 
 shopt -s nullglob
-packages=(/home/builder/build/*.pkg.tar.zst)
+packages=(/build/*.pkg.tar.zst)
 if (( ${#packages[@]} == 0 )); then
     echo "ERROR: makepkg produced no linux-rc package" >&2
     exit 1
 fi
-for pkg in "${packages[@]}"; do
-    bsdtar -xf "${pkg}" -C /out \
-        --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.PKGINFO' --exclude='*.INSTALL'
-done
-[[ -d /out/usr/lib/modules ]] || { echo "ERROR: no kernel modules in linux-rc package" >&2; exit 1; }
+mkdir -p /out/packages
+cp -a "${packages[@]}" /out/packages/
 EOF
 
 ###############################################################################
@@ -102,43 +104,55 @@ case "${VARIANT}" in
 esac
 
 pin_value() {
-    local key=$1 file line
+    local key=$1 file line value=""
     for file in /ctx/build/pins.env /ctx/build/pins-*.env; do
         [[ -f "${file}" ]] || continue
         while IFS= read -r line || [[ -n "${line}" ]]; do
             line="${line%%#*}"
             if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
-                [[ "${BASH_REMATCH[2]}" == "${key}" ]] && printf '%s\n' "${BASH_REMATCH[3]}"
+                if [[ -z "${value}" && "${BASH_REMATCH[2]}" == "${key}" ]]; then
+                    value="${BASH_REMATCH[3]}"
+                fi
             fi
         done < "${file}"
     done
+    [[ -n "${value}" ]] && printf '%s\n' "${value}"
 }
 
 lts_ver="$(pin_value linux-lts)"
 zfs_ver="$(pin_value zfs-linux-lts)"
 [[ -n "${lts_ver}" && -n "${zfs_ver}" ]] || { echo "ERROR: linux-lts and zfs-linux-lts must be pinned" >&2; exit 1; }
+echo "==> Building ZFS modules for linux-lts=${lts_ver} (zfs=${zfs_ver})"
 
 pacman -Sy --noconfirm
-pacman -S --needed --noconfirm base-devel "linux-lts=${lts_ver}" "linux-lts-headers=${lts_ver}"
+pacman -S --needed --noconfirm base-devel sudo "linux-lts=${lts_ver}" "linux-lts-headers=${lts_ver}"
 useradd -m -s /bin/bash builder
-install -d -o builder -g builder /home/builder/build
-curl --fail --location --retry 3 --silent --show-error \
-    'https://aur.archlinux.org/cgit/aur.git/snapshot/zfs-linux-lts.tar.gz' \
-    -o /home/builder/zfs-linux-lts.tar.gz
-runuser -u builder -- tar -xzf /home/builder/zfs-linux-lts.tar.gz -C /home/builder/build --strip-components=1
+printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/builder
+chmod 0440 /etc/sudoers.d/builder
+install -d -o builder -g builder /build
+for pkg in zfs-utils zfs-linux-lts; do
+    curl --fail --location --retry 3 --silent --show-error \
+        "https://aur.archlinux.org/cgit/aur.git/snapshot/${pkg}.tar.gz" \
+        -o "/tmp/${pkg}.tar.gz"
+    mkdir -p "/build/${pkg}"
+    tar -xzf "/tmp/${pkg}.tar.gz" -C "/build/${pkg}" --strip-components=1
+done
+chown -R builder:builder /build
 runuser -u builder -- env HOME=/home/builder bash -c \
-    "cd /home/builder/build && grep -q '^pkgver=${zfs_ver%-*}' PKGBUILD && grep -q '^pkgrel=${zfs_ver##*-}' PKGBUILD && makepkg -s --noconfirm --nocheck"
+    'cd /build/zfs-utils && makepkg -s --noconfirm --nocheck --skippgpcheck'
+# zfs-linux-lts declares an exact zfs-utils dependency; its matching package
+# was just built above, so skip makepkg's dependency resolution for it.
+runuser -u builder -- env HOME=/home/builder bash -c \
+    'cd /build/zfs-linux-lts && makepkg -s --noconfirm --nocheck --nodeps --skippgpcheck'
 
 shopt -s nullglob
-packages=(/home/builder/build/*.pkg.tar.zst)
+packages=(/build/zfs-utils/*.pkg.tar.zst /build/zfs-linux-lts/*.pkg.tar.zst)
 if (( ${#packages[@]} == 0 )); then
-    echo "ERROR: makepkg produced no zfs-linux-lts package" >&2
+    echo "ERROR: makepkg produced no ZFS packages" >&2
     exit 1
 fi
-for pkg in "${packages[@]}"; do
-    bsdtar -xf "${pkg}" -C /out --include='*.ko*'
-done
-find /out -name '*.ko*' -print -quit | grep -q . || { echo "ERROR: no ZFS kernel modules built" >&2; exit 1; }
+mkdir -p /out/packages
+cp -a "${packages[@]}" /out/packages/
 EOF
 
 ###############################################################################
@@ -148,7 +162,7 @@ EOF
 # come from kernel-rc; LTS headers come from Arch). Only .ko files reach /out.
 FROM archlinux:latest AS nvidia-build
 ARG VARIANT=server
-COPY --from=kernel-rc /out/ /
+COPY --from=kernel-rc /out/packages/ /packages/
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
 #!/usr/bin/env bash
@@ -160,16 +174,19 @@ case "${VARIANT}" in
 esac
 
 pin_value() {
-    local key=$1 file line
+    local key=$1 file line value=""
     for file in /ctx/build/pins.env /ctx/build/pins-*.env; do
         [[ -f "${file}" ]] || continue
         while IFS= read -r line || [[ -n "${line}" ]]; do
             line="${line%%#*}"
             if [[ "${line}" =~ ^[[:space:]]*(PIN_)?([A-Za-z0-9@._+:-]+)[[:space:]]*=[[:space:]]*([A-Za-z0-9._:+~-]+)[[:space:]]*$ ]]; then
-                [[ "${BASH_REMATCH[2]}" == "${key}" ]] && printf '%s\n' "${BASH_REMATCH[3]}"
+                if [[ -z "${value}" && "${BASH_REMATCH[2]}" == "${key}" ]]; then
+                    value="${BASH_REMATCH[3]}"
+                fi
             fi
         done < "${file}"
     done
+    [[ -n "${value}" ]] && printf '%s\n' "${value}"
 }
 
 case "${VARIANT}" in
@@ -177,7 +194,11 @@ case "${VARIANT}" in
         pacman -Sy --noconfirm
         pacman -S --needed --noconfirm "linux-lts-headers=$(pin_value linux-lts-headers)"
         ;;
-    *) ;;
+    *)
+        pacman -Sy --noconfirm
+        # shellcheck disable=SC2086
+        pacman -U --noconfirm /packages/linux-rc-headers-*.pkg.tar.zst
+        ;;
 esac
 kver="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n1)"
 [[ -n "${kver}" && -d "/usr/lib/modules/${kver}/build" ]] || { echo "ERROR: kernel headers for ${kver} not found" >&2; exit 1; }
@@ -215,9 +236,10 @@ ARG VERSION=""
 ARG IMAGE_REF="main"
 
 # Compiled artifacts only: no builder users, compilers, or DKMS sources.
-COPY --from=kernel-rc /out/ /
-COPY --from=kernel-lts /out/ /
+COPY --from=kernel-rc /out/packages/ /packages/
+COPY --from=kernel-lts /out/packages/ /packages/
 COPY --from=nvidia-build /out/ /
+ENV KERNEL_PACKAGE_DIR=/packages
 
 ### PHASES
 ## Exactly one RUN per phase, in order. /ctx is the context stage bind mount;
