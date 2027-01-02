@@ -24,7 +24,7 @@
 # Local build phases (build/), custom declarations (custom/), and the optional
 # system_files/ and packaging/ trees. Optional trees are copied when present so
 # a checkout without them still builds.
-FROM archlinux:latest AS ctx
+FROM archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c AS ctx
 COPY . /ctx-src
 RUN <<'EOF'
 #!/usr/bin/env bash
@@ -47,7 +47,7 @@ EOF
 # Compiles our own packaging/linux-rc/PKGBUILD in an isolated stage and extracts
 # only the package payload into /out. No compiler toolchain reaches the final
 # image; server* builds produce an empty /out.
-FROM archlinux:latest AS kernel-rc
+FROM archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c AS kernel-rc
 ARG VARIANT=server
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
@@ -89,7 +89,7 @@ EOF
 ###############################################################################
 # Builds the pinned zfs-linux-lts module against the pinned linux-lts-headers
 # and extracts only the resulting .ko files. workstation* produces an empty /out.
-FROM archlinux:latest AS kernel-lts
+FROM archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c AS kernel-lts
 ARG VARIANT=server
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache/pacman/pkg <<'EOF'
@@ -146,7 +146,7 @@ EOF
 ###############################################################################
 # Compiles nvidia-open-dkms against the exact pinned kernel headers (RC headers
 # come from kernel-rc; LTS headers come from Arch). Only .ko files reach /out.
-FROM archlinux:latest AS nvidia-build
+FROM archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c AS nvidia-build
 ARG VARIANT=server
 COPY --from=kernel-rc /out/ /
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
@@ -206,7 +206,7 @@ EOF
 ###############################################################################
 # FINAL SYSTEM IMAGE
 ###############################################################################
-FROM archlinux:latest AS system
+FROM archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c AS system
 ARG VARIANT=server
 ARG IMAGE_NAME="fluorite"
 ARG IMAGE_VENDOR="huntedraven7"
