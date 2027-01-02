@@ -220,7 +220,7 @@ jobs:
       # and preserves OCI labels including containers.bootc=1.
       - name: Optional chunkah rechunk
         if: inputs.enable_rechunking == true
-        uses: projectbluefin/actions/bootc-build/chunka@d30de6681b419e9af68bd7d033198963f6d9c2d3 # v1
+        uses: projectbluefin/actions/bootc-build/chunka@9321aa123564f5784421d50c1943f800c6068383 # v1
         with:
           source-image: ${{ env.LOCAL_REF }}
           max-layers: ${{ env.RECHUNK_MAX_LAYERS }}
@@ -382,7 +382,7 @@ jobs:
       - name: Generate tags
         id: generate-tags
         if: inputs.push_image == true
-        uses: projectbluefin/actions/bootc-build/generate-tags@d30de6681b419e9af68bd7d033198963f6d9c2d3 # v1
+        uses: projectbluefin/actions/bootc-build/generate-tags@9321aa123564f5784421d50c1943f800c6068383 # v1
         with:
           base-name: ${{ inputs.variant }}
           stream-name: ${{ inputs.stream }}
@@ -431,7 +431,7 @@ jobs:
       - name: Push image
         id: push
         if: inputs.push_image == true
-        uses: projectbluefin/actions/bootc-build/push-image@d30de6681b419e9af68bd7d033198963f6d9c2d3 # v1
+        uses: projectbluefin/actions/bootc-build/push-image@9321aa123564f5784421d50c1943f800c6068383 # v1
         with:
           image-name: ${{ inputs.variant }}
           tags: ${{ steps.branch-tags.outputs.tags }}
@@ -463,7 +463,7 @@ jobs:
         id: sign
         if: inputs.sign_image == true
         continue-on-error: true
-        uses: projectbluefin/actions/bootc-build/sign-and-publish@d30de6681b419e9af68bd7d033198963f6d9c2d3 # v1
+        uses: projectbluefin/actions/bootc-build/sign-and-publish@9321aa123564f5784421d50c1943f800c6068383 # v1
         with:
           image: ${{ env.IMAGE_REGISTRY }}/${{ inputs.variant }}
           digest: ${{ steps.push.outputs.digest }}
